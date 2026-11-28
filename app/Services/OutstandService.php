@@ -809,10 +809,18 @@ class OutstandService implements SocialProvider
         // max_schedule_days. Any other URL is passed through as it is.
         $media = [];
         $cover = null;
+        $firstAlt = null;
         foreach ((array) ($payload['media'] ?? []) as $i => $m) {
             $url = (string) ($m['url'] ?? '');
             $filename = self::filename($url, (int) $i);
-            $media[] = ['url' => $this->hosted($url, $filename), 'filename' => $filename];
+            $item = ['url' => $this->hosted($url, $filename), 'filename' => $filename];
+            // Per-image alt text: Outstand applies it on Bluesky.
+            $alt = trim((string) ($m['alt'] ?? ''));
+            if ($alt !== '') {
+                $item['altText'] = $alt;
+                $firstAlt ??= $alt;
+            }
+            $media[] = $item;
             if ($cover === null && is_string($m['thumbnail_url'] ?? null) && $m['thumbnail_url'] !== '') {
                 $cover = $this->hosted($m['thumbnail_url'], self::filename($m['thumbnail_url'], (int) $i));
             }
@@ -870,6 +878,17 @@ class OutstandService implements SocialProvider
                 'postMode' => 'DIRECT_POST',
                 'privacyLevel' => 'PUBLIC_TO_EVERYONE',
             ];
+        }
+
+        // Instagram and Pinterest take one alt text per post: the first
+        // image's (Outstand: instagram.altText, pinterest.alt_text ≤ 500).
+        if ($firstAlt !== null) {
+            if (in_array('instagram', $platforms, true)) {
+                $networks['instagram'] = ($networks['instagram'] ?? []) + ['altText' => $firstAlt];
+            }
+            if (in_array('pinterest', $platforms, true)) {
+                $networks['pinterest'] = ($networks['pinterest'] ?? []) + ['alt_text' => mb_substr($firstAlt, 0, 500)];
+            }
         }
 
         $body = ['accounts' => $accounts, 'containers' => [['content' => (string) ($payload['caption'] ?? ''), 'media' => $media]]] + $networks;

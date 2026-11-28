@@ -22,6 +22,7 @@ use App\Support\ClientBadges;
 use App\Support\Insight\InsightCollector;
 use App\Support\Insight\PostMetrics;
 use App\Support\Credits;
+use App\Support\Media\MediaLinks;
 use App\Support\Media\PostMediaVariants;
 use App\Support\PlanQuota;
 use App\Support\PostDelivery;
@@ -233,10 +234,16 @@ class SocialPostController extends Controller
             'media.*.url' => ['required', 'url:https'],
             // A video's cover, handed to the platforms that take one.
             'media.*.thumbnail_url' => ['sometimes', 'nullable', 'url:https'],
+            // Alt text per image (Rizal 28 Nov): stored on the media item,
+            // sent where the network takes it (OutstandService::body).
+            'media.*.alt' => ['sometimes', 'nullable', 'string', 'max:'.self::ALT_MAX],
             // Library files by id (API clients): resolved here to the same
             // signed URLs the composer sends, after any `media`.
             'file_ids' => ['sometimes', 'array', 'max:10'],
             'file_ids.*' => ['string', 'max:26', 'distinct'],
+            // Alt text by file id or media url: { "<file id|url>": "text" }.
+            'alt_texts' => ['sometimes', 'array', 'max:10'],
+            'alt_texts.*' => ['nullable', 'string', 'max:'.self::ALT_MAX],
             'scheduled_at' => ['sometimes', 'nullable', 'date', 'after:now'],
             // Off when absent. `awaiting` waits for the editor's own yes,
             // `client` for a client on an approval link; either holds the
@@ -260,6 +267,10 @@ class SocialPostController extends Controller
             if (count($validated['media']) > 10) {
                 throw ValidationException::withMessages(['file_ids' => 'A post takes up to 10 media items.']);
             }
+        }
+        if (isset($validated['alt_texts'])) {
+            $validated['media'] = self::withAlts($validated['media'] ?? [], $validated['alt_texts']);
+            unset($validated['alt_texts']);
         }
 
         $approval = isset($validated['approval']) ? SocialPostApproval::from($validated['approval']) : null;
@@ -453,10 +464,15 @@ class SocialPostController extends Controller
             'media' => ['sometimes', 'array', 'max:10'],
             'media.*.url' => ['required', 'url:https'],
             'media.*.thumbnail_url' => ['sometimes', 'nullable', 'url:https'],
+            'media.*.alt' => ['sometimes', 'nullable', 'string', 'max:'.self::ALT_MAX],
             // Library files (ready, this workspace's): appended after `media`,
             // and together they replace the post's media — as on create.
             'file_ids' => ['sometimes', 'array', 'max:10'],
             'file_ids.*' => ['string', 'max:26', 'distinct'],
+            // Alt text by file id or media url, on the new media or (alone)
+            // on the post's current media; "" or null removes it.
+            'alt_texts' => ['sometimes', 'array', 'max:10'],
+            'alt_texts.*' => ['nullable', 'string', 'max:'.self::ALT_MAX],
             // Labels are ours alone — never sent to the provider.
             'labels' => ['sometimes', 'nullable', 'array', 'max:10'],
             'labels.*' => ['string', 'max:40'],
@@ -479,6 +495,14 @@ class SocialPostController extends Controller
             if (count($validated['media']) > 10) {
                 throw ValidationException::withMessages(['file_ids' => 'A post takes up to 10 media items.']);
             }
+        }
+
+        if (array_key_exists('alt_texts', $validated)) {
+            $validated['media'] = self::withAlts(
+                array_key_exists('media', $validated) ? $validated['media'] : (array) ($socialPost->media ?? []),
+                $validated['alt_texts'],
+            );
+            unset($validated['alt_texts']);
         }
 
         // Through a connected app or API key, only a draft or a post still
@@ -1091,6 +1115,52 @@ class SocialPostController extends Controller
     private static function instant(string $value): Carbon
     {
         return Carbon::parse($value)->setTimezone((string) config('app.timezone'));
+    }
+
+    /** Alt text cap: X's limit, the largest network that takes one. */
+    public const ALT_MAX = 1000;
+
+    /**
+     * Sets alt text on media entries by file id or media url. "" / null
+     * removes it; a key that names none of the media is refused.
+     *
+     * @param  array<int, mixed>  $media
+     * @param  array<string, string|null>  $alts
+     * @return list<array<string, mixed>>
+     */
+    private static function withAlts(array $media, array $alts): array
+    {
+        $used = [];
+        $media = array_values(array_map(function ($entry) use ($alts, &$used) {
+            if (! is_array($entry)) {
+                return $entry;
+            }
+            $url = (string) ($entry['url'] ?? '');
+            $ulid = MediaLinks::fileUlid($url);
+            foreach ($alts as $key => $text) {
+                $key = (string) $key;
+                // A file id, or a media url — a fresh signed link to the same
+                // library file matches too (get_post hands out new ones).
+                $keyUlid = str_contains($key, '/') ? MediaLinks::fileUlid($key) : strtoupper($key);
+                if ($key === $url || ($ulid !== null && $keyUlid === $ulid)) {
+                    $used[$key] = true;
+                    $text = trim((string) $text);
+                    if ($text === '') {
+                        unset($entry['alt']);
+                    } else {
+                        $entry['alt'] = $text;
+                    }
+                }
+            }
+
+            return $entry;
+        }, $media));
+
+        if (count($used) !== count($alts)) {
+            throw ValidationException::withMessages(['alt_texts' => 'alt_texts names a file or url that is not in this post\'s media.']);
+        }
+
+        return $media;
     }
 
     /**

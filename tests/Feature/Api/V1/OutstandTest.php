@@ -448,6 +448,67 @@ describe('posting', function () {
         });
     });
 
+    it('sends alt text per image to Bluesky and the first one to Instagram', function () {
+        Http::fake(['api.outstand.test/*' => Http::response(['success' => true, 'post' => ['id' => 'alt1', 'publishedAt' => null]])]);
+        $user = outstandUser();
+        $ig = outstandAccount($user, 'instagram');
+        $bs = outstandAccount($user, 'bluesky');
+
+        $this->actingAs($user)
+            ->postJson('/api/v1/social-posts', [
+                'caption' => 'Two photos.',
+                'account_ids' => [$ig->ulid, $bs->ulid],
+                'media' => [
+                    ['url' => 'https://cdn.example.test/a.jpg', 'alt' => '  A cup of coffee on a desk '],
+                    ['url' => 'https://cdn.example.test/b.jpg'],
+                ],
+                'scheduled_at' => now()->addDay()->toIso8601String(),
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.media.0.alt', 'A cup of coffee on a desk');
+
+        Http::assertSent(fn (HttpRequest $r) => $r->url() === 'https://api.outstand.test/v1/posts'
+            && $r['containers'][0]['media'] === [
+                ['url' => 'https://cdn.example.test/a.jpg', 'filename' => 'a.jpg', 'altText' => 'A cup of coffee on a desk'],
+                ['url' => 'https://cdn.example.test/b.jpg', 'filename' => 'b.jpg'],
+            ]
+            && $r['instagram'] === ['altText' => 'A cup of coffee on a desk']);
+    });
+
+    it('sets and clears alt text by media url on a draft', function () {
+        Http::fake();
+        $user = outstandUser();
+        $ig = outstandAccount($user, 'instagram');
+
+        $id = $this->actingAs($user)
+            ->postJson('/api/v1/social-posts', [
+                'caption' => 'Draft.',
+                'account_ids' => [$ig->ulid],
+                'media' => [['url' => 'https://cdn.example.test/a.jpg']],
+                'alt_texts' => ['https://cdn.example.test/a.jpg' => 'First alt'],
+                'draft' => true,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.media.0.alt', 'First alt')
+            ->json('data.id');
+
+        $this->actingAs($user)
+            ->patchJson("/api/v1/social-posts/{$id}", ['alt_texts' => ['https://cdn.example.test/a.jpg' => 'Better alt']])
+            ->assertOk()
+            ->assertJsonPath('data.media.0.alt', 'Better alt');
+
+        $this->actingAs($user)
+            ->patchJson("/api/v1/social-posts/{$id}", ['alt_texts' => ['https://cdn.example.test/a.jpg' => '']])
+            ->assertOk()
+            ->assertJsonMissingPath('data.media.0.alt');
+
+        $this->actingAs($user)
+            ->patchJson("/api/v1/social-posts/{$id}", ['alt_texts' => ['https://cdn.example.test/x.jpg' => 'Nope']])
+            ->assertJsonValidationErrors('alt_texts');
+
+        Http::assertNothingSent();
+    });
+
     it('gives the Credits back when Outstand refuses', function () {
         Http::fake(['api.outstand.test/*' => Http::response(['success' => false, 'error' => 'Invalid payload'], 400)]);
         $user = outstandUser();

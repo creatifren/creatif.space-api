@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ToolError } from '../errors.js';
 import { idempotencyKey, V1Error, V1Unavailable } from '../v1.js';
 import { defineTool, describeTool, type ToolContext } from './define.js';
+import { ALT_RULE, altTextsInput } from './altText.js';
 import { pinterestBoardInput, pinterestOptionsOn } from './pinterest.js';
 import { shapePost, type V1Post } from './shape.js';
 
@@ -447,7 +448,7 @@ export const sendApprovalReminder = defineTool({
 
 /** The post's current media as the API takes it back: url, plus a video cover when there is one. */
 const keptMedia = (post: V1Post) =>
-  (post.media ?? []).map((m) => ({ url: m.url, ...(m.thumbnail_url ? { thumbnail_url: m.thumbnail_url } : {}) }));
+  (post.media ?? []).map((m) => ({ url: m.url, ...(m.thumbnail_url ? { thumbnail_url: m.thumbnail_url } : {}), ...(m.alt ? { alt: m.alt } : {}) }));
 
 export const updatePost = defineTool({
   name: 'update_post',
@@ -456,7 +457,7 @@ export const updatePost = defineTool({
     does: "Changes a draft or a post still waiting for approval: its caption, scheduled time, labels, media or (drafts only) the Pinterest board. file_ids REPLACES the post’s media — the media not listed is removed from the post.",
     when: "to edit an existing draft instead of drafting a new one. Posts already queued to publish, published or otherwise done cannot be changed from here — the user edits those in creatif.space.",
     example: "update_post { \"post_id\": \"01JD…\", \"caption\": \"New caption\", \"add_file_ids\": [\"01JE…\"] }",
-    rules: "Media: file_ids REPLACES the post’s media with these library files ([] removes all); add_file_ids keeps the current media and adds these after it (10 items at most). Ids come from list_files, or from confirm_media_upload for a new upload.",
+    rules: "Media: file_ids REPLACES the post’s media with these library files ([] removes all); add_file_ids keeps the current media and adds these after it (10 items at most). Ids come from list_files, or from confirm_media_upload for a new upload. " + ALT_RULE,
     errors: [
       ["not_editable", "details.status says why; tell the user to change it in creatif.space, or draft_post a new version"],
       ["file_not_ready", "call confirm_media_upload first"],
@@ -475,6 +476,7 @@ export const updatePost = defineTool({
     add_file_ids: z.array(ulid('File')).min(1).max(10).optional().describe('Adds these library files after the post’s current media'),
     first_comment: z.string().trim().max(2200).optional().describe('The first comment posted once the post is out (Instagram, Facebook, LinkedIn); "" removes it'),
     pinterest_board_id: pinterestBoardInput,
+    alt_texts: altTextsInput.describe('Alt text per image: { "<file id or media url>": "text" } — a file in file_ids/add_file_ids or already on the post (urls from get_post); "" removes it'),
   },
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   notFound: { what: 'That post', next: 'Check the post id: find it with list_posts (status draft for drafts) and call again.' },
@@ -485,9 +487,9 @@ export const updatePost = defineTool({
       });
     }
     const changesMedia = args.file_ids !== undefined || args.add_file_ids !== undefined;
-    if (args.caption === undefined && args.scheduled_at === undefined && args.labels === undefined && args.first_comment === undefined && args.pinterest_board_id === undefined && !changesMedia) {
-      throw new ToolError('invalid_input', 'Nothing to change: no field to update was given.', 'Call again with at least one of caption, scheduled_at, labels, file_ids, add_file_ids, first_comment or pinterest_board_id.', {
-        fields: ['caption', 'scheduled_at', 'labels', 'file_ids', 'add_file_ids', 'first_comment', 'pinterest_board_id'],
+    if (args.caption === undefined && args.scheduled_at === undefined && args.labels === undefined && args.first_comment === undefined && args.pinterest_board_id === undefined && args.alt_texts === undefined && !changesMedia) {
+      throw new ToolError('invalid_input', 'Nothing to change: no field to update was given.', 'Call again with at least one of caption, scheduled_at, labels, file_ids, add_file_ids, first_comment, pinterest_board_id or alt_texts.', {
+        fields: ['caption', 'scheduled_at', 'labels', 'file_ids', 'add_file_ids', 'first_comment', 'pinterest_board_id', 'alt_texts'],
       });
     }
     // The API decides what may change (drafts and posts waiting for approval
@@ -525,6 +527,7 @@ export const updatePost = defineTool({
       ...(args.first_comment !== undefined ? { first_comment: args.first_comment === '' ? null : args.first_comment } : {}),
       ...(args.file_ids !== undefined ? { media: [], file_ids: args.file_ids } : {}),
       ...(args.add_file_ids !== undefined ? { media: keptMedia(current), file_ids: args.add_file_ids } : {}),
+      ...(args.alt_texts !== undefined ? { alt_texts: args.alt_texts } : {}),
     });
     return { post: shapePost(data) };
   },

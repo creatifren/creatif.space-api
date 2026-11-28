@@ -21,7 +21,7 @@ export interface V1Post {
   labels: string[];
   /** v7 client labels: every client on any of the post's channels. */
   clients?: { id: string; name: string }[];
-  media: { url: string; thumbnail_url?: string | null }[] | null;
+  media: { url: string; thumbnail_url?: string | null; alt?: string | null }[] | null;
   scheduled_at: string | null;
   status: string;
   fail_reason: string | null;
@@ -51,6 +51,12 @@ export function displayStatus(p: Pick<V1Post, 'status' | 'approval'>): string {
   return p.approval === 'revision' ? 'changes_requested' : 'waiting_for_approval';
 }
 
+/** { "<media url>": alt } for the media that has alt text, or undefined. */
+function altTexts(p: Pick<V1Post, 'media'>): Record<string, string> | undefined {
+  const entries = (p.media ?? []).filter((m) => typeof m.alt === 'string' && m.alt !== '').map((m) => [m.url, m.alt as string]);
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
 export function shapePost(p: V1Post, withComments = false) {
   const held = displayStatus(p) !== p.status;
   // B15: the per-channel captions draft_post took (captions_by_channel), read back the same way.
@@ -71,6 +77,8 @@ export function shapePost(p: V1Post, withComments = false) {
     ...(p.first_comment ? { first_comment: p.first_comment } : {}),
     clients: (p.clients ?? []).map((c) => ({ id: c.id, name: c.name })),
     media: (p.media ?? []).map((m) => m.url),
+    // Alt text per image, keyed by the media url above (only when any is set).
+    ...(altTexts(p) ? { alt_texts: altTexts(p) } : {}),
     channels: (p.targets ?? []).map((t) => ({
       channel_id: t.account.id,
       platform: t.account.platform,
