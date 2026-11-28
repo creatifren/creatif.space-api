@@ -7,6 +7,8 @@ Versions of the remote MCP server at `https://mcp.creatif.space/mcp`
 
 ## Unreleased
 
+Alt text per image (28 Nov 2026): `draft_post` and `update_post` take `alt_texts` (`{ "<file id or media url>": "text" }`, up to 1,000 characters; `""` removes it on update); `get_post` and every post result return `alt_texts` keyed by media url. Bluesky gets it per image, Instagram and Pinterest the first image's; X, LinkedIn, Threads and Facebook not yet.
+
 Unlimited like the app (27 Nov 2026): no daily send limit for connected apps or API keys (every send is paid in Credits). `get_credits` drops `mcp_daily_sends`; send previews drop `sends_left_today`; the `daily_cap_reached` error is gone.
 
 Pinterest boards (26 Nov 2026):

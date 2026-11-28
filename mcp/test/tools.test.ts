@@ -170,6 +170,16 @@ describe('draft_post', () => {
     expect(out.note).toMatch(/Nothing was published/);
   });
 
+  it('passes alt_texts through to the API', async () => {
+    const res = await call(
+      'draft_post',
+      { caption: 'Hello', channel_ids: [IG], file_ids: [FILE], alt_texts: { [FILE]: '  A cup of coffee  ' } },
+      routes,
+    );
+    expect(res.isError).toBeFalsy();
+    expect(app!.v1.calls[0]!.body).toMatchObject({ file_ids: [FILE], alt_texts: { [FILE]: 'A cup of coffee' } });
+  });
+
   it('needs the draft scope', async () => {
     const res = await call('draft_post', { caption: 'Hi', channel_ids: [IG] }, routes, TOKEN_READ);
     expect(res.isError).toBe(true);
