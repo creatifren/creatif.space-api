@@ -86,8 +86,8 @@ return [
      */
     'abuse' => [
         'daily_bytes' => (int) env('MEDIA_DAILY_UPLOAD_BYTES', 20 * $gb),
-        'daily_count' => (int) env('MEDIA_DAILY_UPLOAD_COUNT', 500),
-        'presign_per_minute' => (int) env('MEDIA_PRESIGN_PER_MINUTE', 30),
+        'daily_count' => (int) env('MEDIA_DAILY_UPLOAD_COUNT', 2000), // was 500; 2,000 × 10 MB images = the 20 GB a day
+        'presign_per_minute' => (int) env('MEDIA_PRESIGN_PER_MINUTE', 120), // 29 Nov 2026: was 30 — two 20-slide carousels in a minute hit it
         // Cap hits within the window that flag an account for review.
         'flag_after_hits' => (int) env('MEDIA_FLAG_AFTER_HITS', 5),
         'flag_window_days' => 7,

@@ -179,6 +179,12 @@ describe('format by file signature', function () {
 });
 
 describe('abuse limits (internal)', function () {
+    it('defaults leave room for carousels: 2,000 files and 20 GB a day, 120 upload links a minute', function () {
+        expect(config('media.abuse.daily_count'))->toBe(2000)
+            ->and(config('media.abuse.daily_bytes'))->toBe(20 * 1024 ** 3)
+            ->and(config('media.abuse.presign_per_minute'))->toBe(120);
+    });
+
     it('stops at the daily count with a generic message', function () {
         config(['media.abuse.daily_count' => 2]);
         $user = mediaUser('pro');
