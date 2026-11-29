@@ -20,7 +20,7 @@ use App\Notifications\Channels\PushChannel;
 class NotificationChannels
 {
     /** Emails behind the "Problems that need you" switch. */
-    public const PROBLEMS = [NotificationType::SocialPostFailed, NotificationType::CreditsLow, NotificationType::StorageQuota];
+    public const PROBLEMS = [NotificationType::SocialPostFailed, NotificationType::CreditsLow, NotificationType::StorageQuota, NotificationType::PostsBeyondPlan];
 
     /** Emails that cannot be switched off: money. */
     public const ALWAYS_EMAIL = [NotificationType::BillingFailed, NotificationType::BillingReminder];

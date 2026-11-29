@@ -172,7 +172,7 @@ describe('create_content_plan', () => {
     expect(out.preview.warnings).toContain('No posts in these dates yet. The plan still shows posts added to them later.');
   });
 
-  it('refuses an unknown channel, a bad timezone, reversed dates and more than 93 days — before any write', async () => {
+  it('refuses an unknown channel, a bad timezone, reversed dates and more than 183 days — before any write', async () => {
     const { routes } = world();
     const client = await open(routes);
     const unknown = payload(await client.callTool({ name: 'create_content_plan', arguments: { ...ARGS, channel_ids: ['01JNOPENOPENOPENOPENOPENO1'] } })).error;
@@ -184,8 +184,8 @@ describe('create_content_plan', () => {
     const reversed = payload(await client.callTool({ name: 'create_content_plan', arguments: { ...ARGS, date_from: '2026-12-31', date_to: '2026-12-01' } })).error;
     expect(reversed).toMatchObject({ code: 'invalid_input', details: { field: 'date_to' } });
 
-    const long = payload(await client.callTool({ name: 'create_content_plan', arguments: { ...ARGS, date_from: '2026-01-01', date_to: '2026-06-01' } })).error;
-    expect(long).toMatchObject({ code: 'invalid_input', details: { max_days: 93 } });
+    const long = payload(await client.callTool({ name: 'create_content_plan', arguments: { ...ARGS, date_from: '2026-01-01', date_to: '2026-07-04' } })).error;
+    expect(long).toMatchObject({ code: 'invalid_input', details: { max_days: 183 } });
 
     expect(posted()).toEqual([]);
   });

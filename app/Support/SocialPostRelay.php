@@ -311,7 +311,7 @@ class SocialPostRelay
      * False means someone else decided first; that is not an error.
      *
      * $holdBeyondHorizon: a slot further out than the relay takes (Pro/Max
-     * schedule up to 90 days, Outstand takes 30) is recorded as a yes and
+     * schedule up to 180 days, Outstand takes 30) is recorded as a yes and
      * the post waits, approved, until SendApprovedHeldPosts can send it
      * (heldForLater). Every approve path passes it since 18 Nov 2026.
      *
@@ -386,7 +386,7 @@ class SocialPostRelay
 
     /**
      * The owner's send on a slot: to the relay now, or — slot past the
-     * relay's horizon (Pro/Max schedule up to 90 days, Outstand takes 30)
+     * relay's horizon (Pro/Max schedule up to 180 days, Outstand takes 30)
      * — kept here, Scheduled, and sent by SendApprovedHeldPosts once the
      * slot is close enough. A held post is checked now (usable channels,
      * what a network would refuse) and paid for when it is sent.
@@ -708,6 +708,10 @@ class SocialPostRelay
             $failed = self::failedTargets($post);
 
             self::requireRetryable($post, $failed);
+            // A post failed because the plan no longer reaches its slot
+            // (SendApprovedHeldPosts, after a downgrade) goes again only on
+            // a plan that does — or once it is moved inside the window.
+            PlanQuota::requireScheduleWindow($post->user()->firstOrFail(), $post->scheduled_at);
 
             DB::transaction(function () use ($post, $failed): void {
                 SocialPostTarget::query()->whereKey($failed->pluck('id'))->update([

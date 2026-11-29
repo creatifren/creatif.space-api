@@ -37,6 +37,10 @@ enum NotificationType: string
     // v10.5: a post's Auto DM paused because Credits ran out — money, bell only.
     case AutoDmPaused = 'auto_dm.paused';
 
+    // 29 Nov 2026: after a downgrade, scheduled posts further out than the
+    // plan now reaches won't go (NotifyPostsBeyondPlan). Plan, not a preference.
+    case PostsBeyondPlan = 'social.posts.beyond_plan';
+
     // v10.8: a monthly report went to a client — bell only.
     case ClientReportSent = 'report.sent';
 

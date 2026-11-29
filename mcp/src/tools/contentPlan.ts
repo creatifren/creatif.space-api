@@ -22,7 +22,7 @@ const ulid = (what: string) =>
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 
 const PREVIEW_MINUTES = 10;
-const MAX_DAYS = 93;
+const MAX_DAYS = 183;
 const LISTED = 10;
 
 interface V1Account {
@@ -94,7 +94,7 @@ const addDays = (date: string, n: number) => new Date(Date.UTC(+date.slice(0, 4)
 
 const input = {
   date_from: day.describe('First day the plan shows (YYYY-MM-DD, in timezone)'),
-  date_to: day.describe('Last day the plan shows, included (YYYY-MM-DD); at most 93 days after date_from'),
+  date_to: day.describe('Last day the plan shows, included (YYYY-MM-DD); at most 183 days after date_from'),
   timezone: z.string().trim().max(64).optional().describe('IANA timezone the dates are in, e.g. Asia/Jakarta (default: the account timezone; the preview then counts posts in UTC)'),
   channel_ids: z.array(ulid('Channel')).min(1).max(20).optional().describe('Only these channels (ids from list_channels); omit for every channel'),
   approver_email: z.string().trim().email().max(254).describe('Who approves: creatif.space emails them the link on confirm, and they sign in with this address to decide'),
@@ -189,7 +189,7 @@ export const createContentPlan = defineTool({
     does: 'Creates a Content Plan approval link (a date range and channels) and, only on confirm: true, has creatif.space email it to the approver.',
     when: 'when the user wants a client to approve a period (“send my December plan to Rani”) and wants creatif.space to email it. First call without confirm for a preview; call again with confirm: true only after the user agrees. To get a link without an email, or for a list of posts, use create_approval_link.',
     example: 'create_content_plan { "date_from": "2026-12-01", "date_to": "2026-12-31", "approver_email": "client@example.com" } → { confirmation_required: true, preview: { channels, posts_in_dates, posts, on_confirm } }; then the same with "confirm": true → { link: { id, url }, approver_notified: true }',
-    rules: 'The preview creates and sends nothing. confirm: true without a current preview (shown in the last 10 minutes, same arguments) returns a preview again and does nothing. The plan shows every post in those dates on those channels, including posts added later. Dates are YYYY-MM-DD, both included, at most 93 days. On some plans: one client at a time, and the client can decide only posts in the next 7 days.',
+    rules: 'The preview creates and sends nothing. confirm: true without a current preview (shown in the last 10 minutes, same arguments) returns a preview again and does nothing. The plan shows every post in those dates on those channels, including posts added later. Dates are YYYY-MM-DD, both included, at most 183 days. On some plans: one client at a time, and the client can decide only posts in the next 7 days.',
     errors: [
       ['preview_stale', 'nothing was created: channels or posts in the dates changed since the preview; show the user the new preview in details.preview and confirm again only if they agree'],
       ['invalid_input', 'fix the dates, timezone or email named in details and call again'],

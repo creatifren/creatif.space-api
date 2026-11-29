@@ -290,7 +290,7 @@ class SocialPostController extends Controller
         if (! $draft) {
             self::requireQueueable($user, $scheduledAt, $approval);
         }
-        // Pro/Max schedule up to 90 days; past the relay's horizon (Outstand:
+        // Pro/Max schedule up to 180 days; past the relay's horizon (Outstand:
         // 30) the post is kept here and sent when its slot is close enough
         // (SendApprovedHeldPosts) — paid then, not now. A held-for-approval
         // post waits anyway; its yes holds it the same way.
