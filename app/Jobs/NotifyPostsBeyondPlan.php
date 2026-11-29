@@ -33,7 +33,7 @@ class NotifyPostsBeyondPlan implements ShouldQueue
         $owners = self::waiting()->where('scheduled_at', '>', now()->addDays(self::MIN_WINDOW_DAYS))
             ->distinct()->pluck('user_id');
 
-        foreach (User::query()->whereIn('id', $owners)->get() as $owner) {
+        foreach (User::query()->with('notificationPreferences')->whereIn('id', $owners)->get() as $owner) {
             $days = PlanQuota::scheduleWindowDays($owner);
             if ($days === null) {
                 continue;

@@ -395,7 +395,7 @@ describe('owner API', function () {
         'both list and dates' => [['post_ids' => ['01JXXXXXXXXXXXXXXXXXXXXXXX'], 'date_from' => '2026-12-01', 'date_to' => '2026-12-31'], 'post_ids'],
         'no end date' => [['date_from' => '2026-12-01'], 'date_to'],
         'ends before it starts' => [['date_from' => '2026-12-31', 'date_to' => '2026-12-01'], 'date_to'],
-        'too long' => [['date_from' => '2026-01-01', 'date_to' => '2026-06-30'], 'date_to'],
+        'too long' => [['date_from' => '2026-01-01', 'date_to' => '2026-07-04'], 'date_to'],
         'not a date' => [['date_from' => '1 Dec', 'date_to' => '2026-12-31'], 'date_from'],
         'bad timezone' => [['date_from' => '2026-12-01', 'date_to' => '2026-12-31', 'timezone' => 'Mars/Base'], 'timezone'],
         'another workspace\'s channel' => [['date_from' => '2026-12-01', 'date_to' => '2026-12-31', 'channel_ids' => 'FOREIGN'], 'channel_ids'],
