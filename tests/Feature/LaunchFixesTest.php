@@ -5,6 +5,7 @@ use App\Exceptions\NotEnoughCredits;
 use App\Exceptions\PlanFeatureRequired;
 use App\Exceptions\PublishPreflightFailed;
 use App\Exceptions\ScheduleBeyondHorizon;
+use App\Jobs\NotifyPostsBeyondPlan;
 use App\Jobs\SendApprovedHeldPosts;
 use App\Models\Plan;
 use App\Models\SocialAccount;
@@ -12,6 +13,7 @@ use App\Models\SocialApprovalLink;
 use App\Models\SocialPost;
 use App\Models\Subscription;
 use App\Models\User;
+use App\Notifications\PostsBeyondPlan;
 use App\Notifications\SocialPostDecided;
 use App\Notifications\SocialPostFailed;
 use App\Services\Analytics;
@@ -100,8 +102,8 @@ function lfDecide($test, SocialApprovalLink $link, SocialPost $post)
     return asApprover($test)->postJson("/api/v1/a/{$link->token}/posts/{$post->ulid}/decision", ['name' => 'Andi', 'decision' => 'approve']);
 }
 
-describe('P2 — scheduling horizon: past it the post is held, not refused (Pro/Max 90 days, 18 Nov 2026)', function () {
-    it('sends day 60 at once, holds day 61 here (no relay call, nothing charged), and refuses day 90 + 1 minute', function () {
+describe('P2 — scheduling horizon: past it the post is held, not refused (Pro/Max 180 days since 29 Nov 2026, 90 before)', function () {
+    it('sends day 60 at once, holds day 61 here (no relay call, nothing charged), and refuses day 181', function () {
         $owner = lfOwner();
         $account = lfAccount($owner);
         $post = fn (CarbonInterface $at) => $this->actingAs($owner)->postJson('/api/v1/social-posts', [
@@ -122,11 +124,13 @@ describe('P2 — scheduling horizon: past it the post is held, not refused (Pro/
             ->and(lfCreates())->toBe(1)
             ->and(Credits::balance($owner))->toBe($balance);
 
-        $post(now()->addDays(90)->addMinute())
+        // Pro/Max: 180 days (29 Nov 2026, was 90). Day 180 goes, day 181 is refused.
+        $post(now()->addDays(181))
             ->assertUnprocessable()
             ->assertJsonValidationErrors('scheduled_at')
-            ->assertJsonPath('errors.scheduled_at.0', fn (string $m) => str_contains($m, 'at most 90 days ahead') && str_contains($m, '9 Feb 2027'));
-        $post(now()->addDays(90))->assertCreated();
+            ->assertJsonPath('errors.scheduled_at.0', fn (string $m) => str_contains($m, 'at most 180 days ahead') && str_contains($m, '10 May 2027'));
+        $post(now()->addDays(180)->addMinute())->assertUnprocessable();
+        $post(now()->addDays(180))->assertCreated();
         expect(lfCreates())->toBe(1);
     });
 
@@ -205,9 +209,9 @@ describe('P2 — scheduling horizon: past it the post is held, not refused (Pro/
         expect(ScheduleHorizon::days('postforme'))->toBeNull()->and(lfCreates())->toBe(1);
     });
 
-    it('gives paid plans a 90-day window from config; Free keeps 7', function () {
+    it('gives paid plans a 180-day window from config; Free keeps 7', function () {
         $pro = lfOwner();
-        expect(PlanQuota::scheduleWindowDays($pro))->toBe(90)
+        expect(PlanQuota::scheduleWindowDays($pro))->toBe(180)
             ->and(PlanQuota::scheduleWindowDays(User::factory()->create()))->toBe(7);
         config(['plans.paid_schedule_window_days' => 120]);
         expect(PlanQuota::scheduleWindowDays($pro))->toBe(120);
@@ -480,5 +484,86 @@ describe('P3 — get_credits has no committed.rent', function () {
         $committed = $this->actingAs($owner)->getJson('/api/v1/credits')->assertOk()->json('data.committed');
 
         expect(array_keys($committed))->toBe(['sends', 'sends_monthly']);
+    });
+});
+
+/*
+ * 29 Nov 2026 (Rizal): Pro/Max schedule 180 days. A post held on a paid plan
+ * whose owner drops to Free is not sent and not charged at send time — the
+ * plan is read again then, not at scheduling — and the owner hears about it.
+ */
+function lfDowngrade(User $owner): void
+{
+    Subscription::query()->where('user_id', $owner->id)->delete();
+    Workspace::forget();
+}
+
+describe('Held posts after a downgrade', function () {
+    it('fails the owner\'s own held post with the reason, nothing sent, nothing charged', function () {
+        Notification::fake();
+        $owner = lfOwner();
+        $post = lfOwnHeld($owner, Carbon::parse('2027-01-20 09:00:00', 'UTC')); // 70 days out
+        lfDowngrade($owner);
+
+        Carbon::setTestNow(Carbon::parse('2026-11-22 09:00:00', 'UTC')); // inside the horizon
+        (new SendApprovedHeldPosts)->handle(app(SocialPostRelay::class));
+        (new SendApprovedHeldPosts)->handle(app(SocialPostRelay::class));
+
+        $fresh = $post->fresh();
+        expect($fresh->status->value)->toBe('failed')
+            ->and($fresh->fail_reason)->toContain('up to 7 days ahead')
+            ->and($fresh->fail_reason)->toContain('20 Jan 2027')
+            ->and($fresh->fail_reason)->toContain('no Credits were used')
+            ->and($fresh->provider_post_id)->toBeNull()
+            ->and(lfCreates())->toBe(0)
+            ->and(Credits::balance($owner))->toBe(30_000);
+        Notification::assertSentToTimes($owner, SocialPostFailed::class, 1);
+
+        // Try again on Free: refused (402) until the plan covers it again.
+        expect(fn () => app(SocialPostRelay::class)->retryFailed($post->fresh()))->toThrow(PlanFeatureRequired::class);
+        expect(lfCreates())->toBe(0);
+    });
+
+    it('fails a client-approved held post the same way', function () {
+        Notification::fake();
+        $owner = lfOwner();
+        [$post, $link] = lfHeld($owner, Carbon::parse('2027-01-15 09:00:00', 'UTC'));
+        lfDecide($this, $link, $post)->assertOk();
+        lfDowngrade($owner);
+
+        Carbon::setTestNow(Carbon::parse('2026-11-16 09:00:00', 'UTC'));
+        (new SendApprovedHeldPosts)->handle(app(SocialPostRelay::class));
+
+        expect($post->fresh()->status->value)->toBe('failed')
+            ->and(lfCreates())->toBe(0)
+            ->and(Credits::balance($owner))->toBe(30_000);
+    });
+
+    it('still sends it when the owner is on a paid plan again', function () {
+        $owner = lfOwner();
+        $post = lfOwnHeld($owner, Carbon::parse('2027-01-20 09:00:00', 'UTC'));
+
+        Carbon::setTestNow(Carbon::parse('2026-11-22 09:00:00', 'UTC'));
+        (new SendApprovedHeldPosts)->handle(app(SocialPostRelay::class));
+
+        expect($post->fresh()->provider_post_id)->toBe('post_x')->and(lfCreates())->toBe(1);
+    });
+
+    it('tells a downgraded owner about posts past the new window, once a week', function () {
+        Notification::fake();
+        $owner = lfOwner();
+        lfOwnHeld($owner, now()->addDays(30));
+        lfOwnHeld($owner, now()->addDays(120));
+        lfOwnHeld($owner, now()->addDays(5)); // inside Free's 7 days: fine
+        $paid = lfOwner();
+        lfOwnHeld($paid, now()->addDays(170)); // still on Pro: nothing to say
+        lfDowngrade($owner);
+
+        expect((new NotifyPostsBeyondPlan)->handle())->toHaveCount(1);
+        (new NotifyPostsBeyondPlan)->handle();
+
+        Notification::assertSentToTimes($owner, PostsBeyondPlan::class, 1);
+        Notification::assertSentTo($owner, PostsBeyondPlan::class, fn ($n) => $n->count === 2 && $n->days === 7);
+        Notification::assertNotSentTo($paid, PostsBeyondPlan::class);
     });
 });

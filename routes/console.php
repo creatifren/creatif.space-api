@@ -6,6 +6,7 @@ use App\Jobs\BackfillFileChecksums;
 use App\Jobs\ExpireSubscriptions;
 use App\Jobs\FailUnconfirmedPublishes;
 use App\Jobs\NotifyKeptFilesDowngrade;
+use App\Jobs\NotifyPostsBeyondPlan;
 use App\Jobs\NotifyMissedPosts;
 use App\Jobs\PruneAccountExports;
 use App\Jobs\PruneActivityLog;
@@ -102,6 +103,13 @@ Schedule::job(new ApplyMediaRetention)->dailyAt('01:48')->withoutOverlapping();
  * morning, when people read mail.
  */
 Schedule::job(new NotifyKeptFilesDowngrade)->dailyAt('09:10');
+
+/*
+ * After a downgrade: scheduled posts further out than the plan now reaches
+ * (Free: 7 days) — the owner hears it once a week while it lasts. They are
+ * refused, uncharged, at send time (SendApprovedHeldPosts::beyondPlan).
+ */
+Schedule::job(new NotifyPostsBeyondPlan)->dailyAt('09:20');
 
 /*
  * Built "Download all" archives live 24 hours. Without this every press

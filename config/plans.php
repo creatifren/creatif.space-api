@@ -8,5 +8,5 @@ return [
      * post is held here and sent once its slot is close enough
      * (SendApprovedHeldPosts). Rizal, 18 Nov 2026.
      */
-    'paid_schedule_window_days' => (int) env('PAID_SCHEDULE_WINDOW_DAYS', 90),
+    'paid_schedule_window_days' => (int) env('PAID_SCHEDULE_WINDOW_DAYS', 180),
 ];

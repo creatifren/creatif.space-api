@@ -14,6 +14,7 @@ use App\Models\SocialPost;
 use App\Notifications\SocialPostDecided;
 use App\Notifications\SocialPostFailed;
 use App\Services\DemoSocialProvider;
+use App\Support\PlanQuota;
 use App\Support\ScheduleHorizon;
 use App\Support\SocialPostRelay;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -30,10 +31,19 @@ use Throwable;
 /**
  * Posts held because their slot was further out than the relay accepts
  * (SocialPostRelay::heldForLater): approved ones (a client's or the owner's
- * yes) and the owner's own posts scheduled past it (Pro/Max: up to 90
+ * yes) and the owner's own posts scheduled past it (Pro/Max: up to 180
  * days). Each goes to the relay as soon as its slot is inside the horizon,
- * charged then, like any send. One that still cannot go (Credits, a
- * disconnected account, a network refusal):
+ * charged then, like any send.
+ *
+ * The plan is checked again first (29 Nov 2026): a post held on Pro/Max
+ * whose owner has since dropped to a plan that does not reach its slot
+ * (Free: 7 days) is not sent and not charged — it is marked Failed with
+ * the reason and the owner is told (upgrade and try again, or move it
+ * inside the window). Charging at scheduling would not stop that: the
+ * right to the slot is what lapses, so it is read when the post goes.
+ *
+ * One that still cannot go (Credits, a disconnected account, a network
+ * refusal):
  * - on an approval link: stays approved and held, its owner is told once
  *   a day per post, and it is tried again;
  * - otherwise (the owner's own): marked Failed with the reason, and the
@@ -75,6 +85,13 @@ class SendApprovedHeldPosts implements ShouldQueue
                     return;
                 }
 
+                $beyond = self::beyondPlan($post);
+                if ($beyond !== null) {
+                    $this->failed($post, $beyond);
+
+                    return;
+                }
+
                 try {
                     $relay->send($post);
                 } catch (ValidationException|AccountReconnectRequired|PublishPreflightFailed|NotEnoughCredits|ScheduleBeyondHorizon $e) {
@@ -92,6 +109,23 @@ class SendApprovedHeldPosts implements ShouldQueue
                 }
             });
         }
+    }
+
+    /**
+     * Why the owner's plan no longer covers this held post's slot, or null
+     * when it does. Same rule as scheduling (PlanQuota::scheduleWindowDays).
+     */
+    public static function beyondPlan(SocialPost $post): ?string
+    {
+        $days = PlanQuota::scheduleWindowDays($post->user);
+        if ($days === null || $post->scheduled_at === null
+            || ! $post->scheduled_at->copy()->utc()->greaterThan(now()->utc()->addDays($days))) {
+            return null;
+        }
+
+        return "Your plan now schedules up to {$days} days ahead, and this post is set for "
+            .$post->scheduled_at->copy()->utc()->format('j M Y').'. It was not sent and no Credits were used. '
+            ."Upgrade to Pro or Max and try it again, or move it to a date within {$days} days.";
     }
 
     private static function transient(Throwable $e): bool

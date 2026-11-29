@@ -39,7 +39,7 @@ use Illuminate\Support\Collection;
 final class PlanScope
 {
     /** The longest Content Plan, in days. */
-    public const MAX_DAYS = 93;
+    public const MAX_DAYS = 183;
 
     public const STATE_WAITING = 'waiting';
 

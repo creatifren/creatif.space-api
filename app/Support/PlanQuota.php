@@ -70,8 +70,8 @@ class PlanQuota
 
     /**
      * Days ahead a post may be scheduled. A plan without its own figure
-     * (the paid ones) gets config('plans.paid_schedule_window_days') — 90
-     * since 18 Nov 2026; null only if that is set to 0.
+     * (the paid ones) gets config('plans.paid_schedule_window_days') — 180
+     * since 29 Nov 2026 (90 before); null only if that is set to 0.
      */
     public static function scheduleWindowDays(User $user): ?int
     {
@@ -80,7 +80,7 @@ class PlanQuota
             return $days;
         }
 
-        $paid = (int) config('plans.paid_schedule_window_days', 90);
+        $paid = (int) config('plans.paid_schedule_window_days', 180);
 
         return $paid > 0 ? $paid : null;
     }
@@ -122,7 +122,7 @@ class PlanQuota
      * always is.
      *
      * @throws PlanFeatureRequired on Free
-     * @throws ValidationException on a paid plan (90 days)
+     * @throws ValidationException on a paid plan (180 days)
      */
     public static function requireScheduleWindow(User $user, ?CarbonInterface $at, string $field = 'scheduled_at'): void
     {
