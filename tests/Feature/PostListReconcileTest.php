@@ -16,7 +16,7 @@ beforeEach(function () {
 /** Relay lookups of the overdue post (other calls, e.g. channel checks, don't count). */
 function plrAsked(): int
 {
-    return Http::recorded(fn ($r) => str_contains($r->url(), '/posts/o-stuck'))->count();
+    return Http::recorded(fn ($r) => str_ends_with(parse_url($r->url(), PHP_URL_PATH) ?? '', '/posts/o-stuck'))->count();
 }
 
 function plrOverdue(User $user, string $postId): SocialPost
