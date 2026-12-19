@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Http;
 // them after the answer, at most every 2 minutes per user.
 
 beforeEach(function () {
-    config(['services.social.provider' => 'outstand']);
+    config(['services.social.provider' => 'outstand', 'services.outstand.base_url' => 'https://api.outstand.test/v1', 'services.outstand.key' => 'test-key']);
 });
 
 function plrOverdue(User $user, string $postId): SocialPost

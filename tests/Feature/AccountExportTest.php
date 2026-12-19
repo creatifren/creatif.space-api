@@ -161,6 +161,8 @@ it('includes Insight share links, notification settings and the approval audit �
 });
 
 it('includes each link\'s posts — a Content Plan\'s by its dates and channels — and Spaces metadata, never file bytes or a password', function () {
+    // Fixed dates below (Dec 2026 plan / Nov–Dec period): pin the clock so they stay in the future.
+    $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-29 12:00:00', 'UTC'));
     $owner = axWorkspace('a.test');
     $ig = SocialAccount::query()->where('user_id', $owner->id)->firstOrFail();
     $other = SocialAccount::factory()->for($owner)->create(['username' => 'other_channel']);
