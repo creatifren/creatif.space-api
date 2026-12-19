@@ -13,6 +13,12 @@ beforeEach(function () {
     config(['services.social.provider' => 'outstand', 'services.outstand.base_url' => 'https://api.outstand.test/v1', 'services.outstand.key' => 'test-key']);
 });
 
+/** Relay lookups of the overdue post (other calls, e.g. channel checks, don't count). */
+function plrAsked(): int
+{
+    return Http::recorded(fn ($r) => str_contains($r->url(), '/posts/o-stuck'))->count();
+}
+
 function plrOverdue(User $user, string $postId): SocialPost
 {
     $account = SocialAccount::factory()->for($user)->create(['platform' => 'threads', 'provider' => 'outstand']);
@@ -33,7 +39,7 @@ it('settles an overdue post once, and a second list within 2 minutes does not as
     $this->actingAs($user)->getJson('/api/v1/social-posts')->assertOk();
     $this->actingAs($user)->getJson('/api/v1/social-posts?limit=100')->assertOk();
 
-    Http::assertSentCount(1);
+    expect(plrAsked())->toBe(1);
     expect($post->fresh()->status->value)->toBe('scheduled');
 });
 
@@ -46,5 +52,5 @@ it('asks the relay again once the 2 minutes are over', function () {
     $this->travel(3)->minutes();
     $this->actingAs($user)->getJson('/api/v1/social-posts')->assertOk();
 
-    Http::assertSentCount(2);
+    expect(plrAsked())->toBe(2);
 });
