@@ -317,6 +317,8 @@ describe('listing and cancelling', function () {
             'platform_data' => ['url' => 'https://instagram.com/p/9'],
         ]]])]);
 
+        // The list settles it after answering (Dec 2026): the next list shows it.
+        $this->actingAs($user)->getJson('/api/v1/social-posts')->assertOk();
         $this->actingAs($user)
             ->getJson('/api/v1/social-posts')
             ->assertOk()

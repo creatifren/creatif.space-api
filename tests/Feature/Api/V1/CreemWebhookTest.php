@@ -101,6 +101,8 @@ it('settles paid before checkout and never pays one transaction twice', function
 });
 
 it('creates a separate invoice for a renewal', function () {
+    // Fixed dates below (Dec 2026 plan / Nov–Dec period): pin the clock so they stay in the future.
+    $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-29 12:00:00', 'UTC'));
     $sub = Subscription::factory()->create(['status' => 'expired', 'current_period_end' => null]);
     Invoice::factory()->for($sub)->create();
     sendCreem(creemPaid($sub))->assertOk();

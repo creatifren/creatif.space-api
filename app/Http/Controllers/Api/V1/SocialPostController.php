@@ -39,11 +39,15 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Throwable;
+
+use function Illuminate\Support\defer;
 
 class SocialPostController extends Controller
 {
@@ -78,8 +82,21 @@ class SocialPostController extends Controller
         }
 
         // A post whose slot passed still reading Scheduled means a result
-        // webhook went missing; ask before answering.
-        $relay->reconcile($request->user());
+        // webhook went missing; ask the relay. That is one HTTP call per
+        // overdue post, so it runs after the answer is sent (defer) and at
+        // most every 2 minutes per user: with a few stuck posts it held the
+        // list past the MCP's 20 s timeout (upstream_unavailable, Dec 2026). The scheduled
+        // jobs (FailUnconfirmedPublishes, NotifyMissedPosts) reconcile too.
+        $user = $request->user();
+        if (Cache::add('posts:reconcile:'.$user->getKey(), 1, now()->addMinutes(2))) {
+            defer(static function () use ($relay, $user): void {
+                try {
+                    $relay->reconcile($user);
+                } catch (Throwable $e) {
+                    Log::warning('posts.reconcile_failed', ['user' => $user->getKey(), 'error' => $e->getMessage()]);
+                }
+            });
+        }
 
         $from = isset($validated['from']) ? self::instant($validated['from']) : null;
         $to = isset($validated['to']) ? self::instant($validated['to']) : null;
