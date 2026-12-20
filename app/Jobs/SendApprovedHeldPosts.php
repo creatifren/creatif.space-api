@@ -87,7 +87,7 @@ class SendApprovedHeldPosts implements ShouldQueue
 
                 $beyond = self::beyondPlan($post);
                 if ($beyond !== null) {
-                    $this->failed($post, $beyond);
+                    $this->markFailed($post, $beyond);
 
                     return;
                 }
@@ -138,7 +138,7 @@ class SendApprovedHeldPosts implements ShouldQueue
     {
         $link = $post->approvalLinks()->latest('social_approval_links.id')->first();
         if ($link === null) {
-            $this->failed($post, $why);
+            $this->markFailed($post, $why);
 
             return;
         }
@@ -157,7 +157,7 @@ class SendApprovedHeldPosts implements ShouldQueue
      * destination, so it shows (failed posts, retry) — never a post that
      * quietly stays "scheduled" past its time. Nothing was charged.
      */
-    private function failed(SocialPost $post, string $why): void
+    private function markFailed(SocialPost $post, string $why): void
     {
         $reason = Str::limit($why, 480);
         DB::transaction(function () use ($post, $reason): void {

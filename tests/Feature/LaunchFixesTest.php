@@ -567,3 +567,14 @@ describe('Held posts after a downgrade', function () {
         Notification::assertNotSentTo($paid, PostsBeyondPlan::class);
     });
 });
+
+// QA-30 (20 Dec 2026): a private failed(SocialPost, string) on the job shadowed
+// Laravel's queue failure hook, so a run that threw marked held posts Failed
+// with "Call to private method …::failed()". Any failed() on a queued job is
+// the hook: it must not exist with another meaning.
+it('keeps the queue failure hook free on SendApprovedHeldPosts', function () {
+    $ref = new ReflectionClass(SendApprovedHeldPosts::class);
+
+    expect($ref->hasMethod('failed'))->toBeFalse()
+        ->and($ref->hasMethod('markFailed'))->toBeTrue();
+});
