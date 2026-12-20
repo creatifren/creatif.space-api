@@ -5,9 +5,11 @@ namespace App\Services;
 use App\Contracts\SocialProvider;
 use App\Exceptions\ProviderConnectRefused;
 use App\Exceptions\ProviderRateLimited;
+use App\Models\File;
 use App\Models\SocialAccount;
 use App\Support\Media\FileSignature;
 use App\Support\Media\MediaLinks;
+use App\Support\Media\MediaVariants;
 use Carbon\CarbonImmutable;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Http\Client\ConnectionException;
@@ -18,6 +20,7 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -807,13 +810,22 @@ class OutstandService implements SocialProvider
         // url_ownership_unverified — and our links expire after
         // File::URL_TTL_HOURS while a scheduled post waits up to
         // max_schedule_days. Any other URL is passed through as it is.
+        // TikTok photo posts take JPEG or WebP only; a PNG fails with
+        // file_format_check_failed (every PNG photo post 2–18 Dec 2026). With
+        // TikTok on the post, PNGs go out as JPEG copies (to every network
+        // on the post: one container is shared). The library file is unchanged.
+        $jpegForTikTok = in_array('tiktok', $platforms, true);
         $media = [];
         $cover = null;
         $firstAlt = null;
         foreach ((array) ($payload['media'] ?? []) as $i => $m) {
             $url = (string) ($m['url'] ?? '');
             $filename = self::filename($url, (int) $i);
-            $item = ['url' => $this->hosted($url, $filename), 'filename' => $filename];
+            [$hostedUrl, $asJpeg] = $this->hostedMedia($url, $filename, $jpegForTikTok);
+            if ($asJpeg) {
+                $filename = preg_replace('/\.png$/i', '.jpg', $filename) ?? $filename;
+            }
+            $item = ['url' => $hostedUrl, 'filename' => $filename];
             // Per-image alt text: Outstand applies it on Bluesky.
             $alt = trim((string) ($m['alt'] ?? ''));
             if ($alt !== '') {
@@ -1113,16 +1125,48 @@ class OutstandService implements SocialProvider
      */
     private function hosted(string $url, string $filename): string
     {
+        return $this->hostedMedia($url, $filename)[0];
+    }
+
+    /**
+     * The media's URL on Outstand's host, and whether it went out as a JPEG
+     * copy of a PNG ($pngAsJpeg, for TikTok).
+     *
+     * @return array{0: string, 1: bool}
+     */
+    private function hostedMedia(string $url, string $filename, bool $pngAsJpeg = false): array
+    {
         $file = MediaLinks::fileFor($url);
 
         if ($file === null) {
-            return $url;
+            return [$url, false];
         }
 
-        $key = 'outstand:hosted:'.$file->ulid.':'.($file->checksum ?? (string) $file->size_bytes);
-        $cached = Cache::get($key);
-        if (is_string($cached) && $cached !== '') {
-            return $cached;
+        $base = 'outstand:hosted:'.$file->ulid.':'.($file->checksum ?? (string) $file->size_bytes);
+        $wantJpeg = $pngAsJpeg && $file->mime_type === 'image/png';
+
+        if ($wantJpeg) {
+            $cachedJpeg = Cache::get($base.':jpg');
+            if (is_string($cachedJpeg) && $cachedJpeg !== '') {
+                return [$cachedJpeg, true];
+            }
+        }
+
+        $jpeg = $wantJpeg ? self::pngToJpeg($file) : null;
+        $key = $base.($jpeg !== null ? ':jpg' : '');
+
+        if ($jpeg === null) {
+            $cached = Cache::get($key);
+            if (is_string($cached) && $cached !== '') {
+                return [$cached, false];
+            }
+        }
+
+        if ($jpeg !== null) {
+            $hosted = $this->uploadBytes($jpeg, preg_replace('/\.png$/i', '.jpg', $filename) ?? $filename.'.jpg', 'image/jpeg');
+            Cache::put($key, $hosted, now()->addHours(self::HOSTED_CACHE_HOURS));
+
+            return [$hosted, true];
         }
 
         $upload = $this->client()->post('/media/upload', ['filename' => $filename, 'content_type' => $file->mime_type])->throw();
@@ -1146,7 +1190,70 @@ class OutstandService implements SocialProvider
 
         Cache::put($key, $hosted, now()->addHours(self::HOSTED_CACHE_HOURS));
 
+        return [$hosted, false];
+    }
+
+    /** Upload bytes we made ourselves (a JPEG copy) to Outstand's media host; returns its public URL. */
+    private function uploadBytes(string $bytes, string $filename, string $mime): string
+    {
+        $upload = $this->client()->post('/media/upload', ['filename' => $filename, 'content_type' => $mime])->throw();
+        $id = (string) $upload->json('data.id');
+        $putUrl = (string) $upload->json('data.upload_url');
+        if ($id === '' || $putUrl === '') {
+            throw new RuntimeException('Outstand returned no media upload URL.');
+        }
+        Http::withBody($bytes, $mime)->timeout(600)->put($putUrl)->throw();
+        $confirm = $this->client()->post('/media/'.rawurlencode($id).'/confirm', ['size' => strlen($bytes)])->throw();
+        $hosted = (string) $confirm->json('data.url');
+        if (! str_starts_with($hosted, 'https://')) {
+            throw new RuntimeException('Outstand returned no public media URL.');
+        }
+
         return $hosted;
+    }
+
+    /**
+     * A full-size JPEG copy of a PNG library file (transparency flattened on
+     * white), or null when GD can't read it or it is too large — then the
+     * original goes out as before.
+     */
+    public static function pngToJpeg(File $file): ?string
+    {
+        try {
+            $bytes = Storage::disk($file->disk)->get($file->path);
+            if (! is_string($bytes) || $bytes === '' || ! function_exists('imagecreatefromstring')) {
+                return null;
+            }
+
+            return self::jpegFromPngBytes($bytes);
+        } catch (Throwable $e) {
+            Log::warning('outstand.png_to_jpeg_failed', ['file' => $file->ulid, 'error' => $e->getMessage()]);
+
+            return null;
+        }
+    }
+
+    /** The JPEG bytes for PNG bytes (white under transparency), or null. */
+    public static function jpegFromPngBytes(string $bytes): ?string
+    {
+        $size = @getimagesizefromstring($bytes);
+        if ($size === false || ($size[0] * $size[1]) > MediaVariants::MAX_PIXELS) {
+            return null;
+        }
+        $src = @imagecreatefromstring($bytes);
+        if ($src === false) {
+            return null;
+        }
+        $w = imagesx($src);
+        $h = imagesy($src);
+        $out = imagecreatetruecolor($w, $h);
+        imagefill($out, 0, 0, (int) imagecolorallocate($out, 255, 255, 255));
+        imagecopy($out, $src, 0, 0, 0, 0, $w, $h);
+        ob_start();
+        imagejpeg($out, null, 92);
+        $jpeg = (string) ob_get_clean();
+
+        return $jpeg !== '' ? $jpeg : null;
     }
 
     private static function filename(string $url, int $i): string

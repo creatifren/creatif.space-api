@@ -227,3 +227,6 @@ Schedule::job(new NotifyMissedPosts)->everyFiveMinutes()->withoutOverlapping();
 // never said published or failed): cancelled at the relay if nothing went
 // out, then failed with a reason and refunded — never left silent.
 Schedule::job(new FailUnconfirmedPublishes)->everyMinute()->withoutOverlapping();
+// Once a day the same check looks back 90 days, so a destination that fell out
+// of the 24-hour window while still pending is settled too (20 Dec 2026).
+Schedule::job(new FailUnconfirmedPublishes(FailUnconfirmedPublishes::WIDE_LOOKBACK_HOURS))->dailyAt('22:10')->withoutOverlapping();
