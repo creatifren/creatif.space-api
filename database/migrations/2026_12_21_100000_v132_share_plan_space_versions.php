@@ -23,7 +23,7 @@ use Illuminate\Support\Str;
  * - space_cards + space_hubs — the Space board (was "Board"): card
  *   positions and account circles, now only kept in the browser.
  * - integrations — Canva / Google Drive connections for Library import.
- * - files.source — upload / canva / drive.
+ * - files.source already exists (upload / drive_import); Canva imports add 'canva_import'.
  * - profiles.shown_account_ids — the accounts on the public portfolio.
  * - users.whats_new_seen_at — the one "What's new" screen for existing users.
  */
@@ -100,10 +100,6 @@ return new class extends Migration
             $table->unique(['user_id', 'provider']);
         });
 
-        Schema::table('files', function (Blueprint $table) {
-            $table->string('source', 16)->nullable();
-        });
-
         Schema::table('profiles', function (Blueprint $table) {
             $table->json('shown_account_ids')->nullable();
         });
@@ -126,7 +122,6 @@ return new class extends Migration
     {
         Schema::table('users', fn (Blueprint $t) => $t->dropColumn('whats_new_seen_at'));
         Schema::table('profiles', fn (Blueprint $t) => $t->dropColumn('shown_account_ids'));
-        Schema::table('files', fn (Blueprint $t) => $t->dropColumn('source'));
         Schema::dropIfExists('integrations');
         Schema::dropIfExists('space_hubs');
         Schema::dropIfExists('space_cards');
