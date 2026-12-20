@@ -101,6 +101,25 @@ describe('Share plan', function () {
         expect($post->refresh()->approval->value)->toBe('revision');
     });
 
+    it('sends the approver a sign-in link from the Share plan page that comes back to it (G37)', function () {
+        Notification::fake();
+        [$owner, $label] = v132Owner();
+        $link = SharePlan::linkFor($label);
+
+        $this->postJson('/api/v1/share/rizal/kopi-senja/email-link', ['email' => 'dewi@kopi.test'])->assertStatus(202);
+        $this->postJson('/api/v1/share/rizal/kopi-senja/email-link', ['email' => 'someone@else.test'])->assertStatus(202);
+        $this->postJson('/api/v1/share/rizal/nope/email-link', ['email' => 'dewi@kopi.test'])->assertNotFound();
+        Notification::assertSentOnDemandTimes(\App\Notifications\ApproverSignInLink::class, 1);
+
+        $row = DB::table('approver_login_tokens')->where('social_approval_link_id', $link->id)->first();
+        expect($row)->not->toBeNull()->and($row->email)->toBe('dewi@kopi.test');
+        DB::table('approver_login_tokens')->where('id', $row->id)->update(['token_hash' => hash('sha256', 'known-token')]);
+
+        $this->get('/auth/approver-link/known-token')
+            ->assertRedirect(rtrim((string) config('app.public_url'), '/').'/rizal/kopi-senja');
+        $this->getJson('/api/v1/share/rizal/kopi-senja')->assertOk()->assertJsonPath('data.kind', 'share');
+    });
+
     it('is view only when Ask for approval is off', function () {
         [$owner, $label, $account] = v132Owner();
         $post = v132Post($owner, $account);

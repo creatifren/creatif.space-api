@@ -8,7 +8,9 @@ use App\Models\ClientLabel;
 use App\Models\Handle;
 use App\Models\SocialAccount;
 use App\Models\SocialApprovalLink;
+use App\Models\User;
 use App\Support\ApproverGate;
+use App\Support\ApproverSignIn;
 use App\Support\PublicFooter;
 use App\Support\SharePlan;
 use App\Support\Workspace;
@@ -113,7 +115,12 @@ class SharePlanController extends Controller
      * 403 approver_mismatch (with a hint of the right address), 404 unknown,
      * 409 turned off.
      */
-    public function show(Request $request, string $handle, string $slug): JsonResponse
+    /**
+     * The Share plan link at creatif.space/{handle}/{slug}, or 404.
+     *
+     * @return array{0: User, 1: SocialApprovalLink}
+     */
+    private function resolveShare(string $handle, string $slug): array
     {
         $record = Handle::query()->where('name', Handle::normalize($handle))->whereNotNull('user_id')->with('user')->first();
         $owner = $record?->user;
@@ -126,6 +133,33 @@ class SharePlanController extends Controller
             ->latest('id')
             ->first();
         abort_if($link === null, 404);
+
+        return [$owner, $link];
+    }
+
+    /**
+     * G37: the client signs in by email on the Share plan page (no token in
+     * hand before signing in). Same one-time link as /a/{token}/email-link,
+     * and the link brings them back to creatif.space/{handle}/{slug}.
+     * Always 202: it never says whether the address matched.
+     */
+    public function emailLink(Request $request, string $handle, string $slug): JsonResponse
+    {
+        [, $link] = $this->resolveShare($handle, $slug);
+        $validated = $request->validate(['email' => ['required', 'string', 'email:rfc', 'max:254']]);
+
+        if ($link->revoked_at === null) {
+            ApproverSignIn::send($link, mb_strtolower(trim($validated['email'])));
+        }
+
+        return response()->json([
+            'message' => 'If that address can see this plan, a sign-in link is on its way. It works once, for 15 minutes.',
+        ], 202);
+    }
+
+    public function show(Request $request, string $handle, string $slug): JsonResponse
+    {
+        [$owner, $link] = $this->resolveShare($handle, $slug);
 
         if ($link->revoked_at !== null) {
             return response()->json([

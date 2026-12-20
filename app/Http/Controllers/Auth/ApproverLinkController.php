@@ -4,9 +4,11 @@ namespace App\Http\Controllers\Auth;
 
 use App\Enums\UserStatus;
 use App\Http\Controllers\Controller;
+use App\Models\SocialApprovalLink;
 use App\Models\User;
 use App\Support\ApproverSignIn;
 use App\Support\AutoHandle;
+use App\Support\SharePlan;
 use App\Support\ProductEvents;
 use App\Support\TeamInvite;
 use Illuminate\Http\RedirectResponse;
@@ -31,6 +33,10 @@ class ApproverLinkController extends Controller
         }
 
         ['link' => $link, 'email' => $email] = $grant;
+        // v1.32: a Share plan link brings the client back to creatif.space/{handle}/{slug}.
+        $back = in_array($link->kind, [SocialApprovalLink::KIND_LABEL, SocialApprovalLink::KIND_ACCOUNT], true)
+            ? (SharePlan::url($link) ?? $link->url())
+            : $link->url();
 
         $user = User::query()->whereRaw('LOWER(email) = ?', [$email])->first();
 
@@ -38,7 +44,7 @@ class ApproverLinkController extends Controller
             // Staff never sign in by email link; suspended never sign in.
             Log::warning('approver.email_link_refused', ['user' => $user->ulid]);
 
-            return redirect($link->url().'?signin=refused');
+            return redirect($back.'?signin=refused');
         }
 
         if ($user === null) {
@@ -63,6 +69,6 @@ class ApproverLinkController extends Controller
         Auth::login($user, remember: true);
         $request->session()->regenerate();
 
-        return redirect($link->url());
+        return redirect($back);
     }
 }
