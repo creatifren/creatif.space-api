@@ -54,8 +54,10 @@ class SocialPost extends Model implements WorkspaceOwned
     /** @use HasFactory<SocialPostFactory> */
     use HasFactory;
 
-    /** v1.32: the approval value before the current update (not a column). */
+    /** v1.32: the approval value before the current update, and whether this save is an update (not columns). */
     public ?string $approvalBefore = null;
+
+    public bool $approvalUpdate = false;
 
     protected $fillable = [
         // Pre-generated in the controller so it can be sent to the provider
@@ -140,7 +142,12 @@ class SocialPost extends Model implements WorkspaceOwned
         });
 
         // v1.32: where approval stood before this save (read in saved below).
+        static::creating(function (self $post): void {
+            $post->approvalUpdate = false;
+            $post->approvalBefore = null;
+        });
         static::updating(function (self $post): void {
+            $post->approvalUpdate = true;
             $raw = $post->getRawOriginal('approval');
             $post->approvalBefore = $raw instanceof SocialPostApproval ? $raw->value : (is_string($raw) ? $raw : null);
         });
@@ -150,8 +157,8 @@ class SocialPost extends Model implements WorkspaceOwned
             // v1.32 Version history: each time the client is asked (again).
             $attrs = $post->getAttributes();
             if (array_key_exists('approval', $attrs) && ! ($attrs['is_demo'] ?? false) && $post->approval === SocialPostApproval::Client
-                && ($post->wasRecentlyCreated || $post->wasChanged('approval'))) {
-                $before = $post->wasRecentlyCreated ? null : $post->approvalBefore;
+                && (! $post->approvalUpdate || $post->wasChanged('approval'))) {
+                $before = $post->approvalUpdate ? $post->approvalBefore : null;
                 $kind = in_array($before, [SocialPostApproval::Revision->value, SocialPostApproval::Approved->value], true) ? 'resent' : 'sent';
                 $userId = auth()->id();
                 DB::afterCommit(fn () => ($fresh = self::query()->find($post->id)) === null ? null : PostVersions::record($fresh, $kind, $userId));
