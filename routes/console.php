@@ -2,6 +2,7 @@
 
 use App\Jobs\AggregateSpaceStats;
 use App\Jobs\ApplyMediaRetention;
+use App\Jobs\ExpireUnapprovedPosts;
 use App\Jobs\BackfillFileChecksums;
 use App\Jobs\ExpireSubscriptions;
 use App\Jobs\FailUnconfirmedPublishes;
@@ -163,6 +164,12 @@ Schedule::job(new VerifyChannels)->everyMinute()->withoutOverlapping();
  * horizon wait approved; each goes to the relay once its slot is inside it.
  */
 Schedule::job(new SendApprovedHeldPosts)->everyFiveMinutes()->withoutOverlapping();
+
+/*
+ * v1.32 "Not approved in time": a post still waiting past its deadline
+ * (Share plan answer_hours, else its time) does not go out — Failed, owner told.
+ */
+Schedule::job(new ExpireUnapprovedPosts)->everyFiveMinutes()->withoutOverlapping();
 
 /*
  * The morning ops mail: failed jobs and failed publishes in the last 24h,

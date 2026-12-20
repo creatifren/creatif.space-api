@@ -256,4 +256,16 @@ return [
     'api.v1.me.notification-settings.update' => 'Turn the publish_failed, approval_decided or weekly_digest email on or off',
     'api.v1.devices.store' => 'Register this phone for push notifications (Android app)',
     'api.v1.devices.destroy' => 'Forget this phone for push notifications (on sign-out)',
+    // v1.32 (prototype → live, step 1)
+    'api.v1.share.show' => 'Open a Share plan (creatif.space/{handle}/{slug}; signed-in approver)',
+    'api.v1.me.update' => 'Update account flags (What\'s new seen)',
+    'api.v1.shared-plans.index' => 'List Share plans (one per label or account)',
+    'api.v1.client-labels.share.show' => 'A label\'s Share plan link (made on first use)',
+    'api.v1.client-labels.share.update' => 'Change a label\'s Share plan: address, Ask for approval, answer hours',
+    'api.v1.social-accounts.share.show' => 'An account\'s Share plan link (made on first use)',
+    'api.v1.social-accounts.share.update' => 'Change an account\'s Share plan: address, Ask for approval, answer hours',
+    'api.v1.social-posts.versions' => 'A post\'s version history (what the client was shown)',
+    'api.v1.social-posts.edit-approved' => 'After editing an approved post: keep it approved or send it back to the client',
+    'api.v1.space.show' => 'The Space board: cards and account circles',
+    'api.v1.space.update' => 'Replace the Space board',
 ];

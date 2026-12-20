@@ -13,6 +13,7 @@ use App\Models\Contracts\WorkspaceOwned;
 use App\Notifications\SocialPostFailed;
 use App\Services\DemoSocialProvider;
 use App\Support\Media\MediaLinks;
+use App\Support\PostVersions;
 use Carbon\CarbonImmutable;
 use Database\Factories\SocialPostFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -52,6 +53,14 @@ class SocialPost extends Model implements WorkspaceOwned
 
     /** @use HasFactory<SocialPostFactory> */
     use HasFactory;
+
+    /** v1.32: the approval value before the current update, and whether this save is an update (not columns). */
+    public ?string $approvalBefore = null;
+
+    public bool $approvalUpdate = false;
+
+    /** One-shot: approval changes in the save under way (consumed in saved). */
+    public bool $approvalChanging = false;
 
     protected $fillable = [
         // Pre-generated in the controller so it can be sent to the provider
@@ -135,8 +144,32 @@ class SocialPost extends Model implements WorkspaceOwned
             $post->provider ??= (string) config('services.social.provider');
         });
 
+        // v1.32: where approval stood before this save (read in saved below).
+        static::creating(function (self $post): void {
+            $post->approvalUpdate = false;
+            $post->approvalBefore = null;
+            $post->approvalChanging = true;
+        });
+        static::updating(function (self $post): void {
+            $post->approvalUpdate = true;
+            $post->approvalChanging = $post->isDirty('approval');
+            $raw = $post->getRawOriginal('approval');
+            $post->approvalBefore = $raw instanceof SocialPostApproval ? $raw->value : (is_string($raw) ? $raw : null);
+        });
+
         // Keep social_post_files in step with the media URLs (Media v2).
         static::saved(function (self $post): void {
+            // v1.32 Version history: each time the client is asked (again).
+            $changing = $post->approvalChanging;
+            $post->approvalChanging = false;
+            $attrs = $post->getAttributes();
+            if (array_key_exists('approval', $attrs) && ! ($attrs['is_demo'] ?? false) && $post->approval === SocialPostApproval::Client
+                && $changing) {
+                $before = $post->approvalUpdate ? $post->approvalBefore : null;
+                $kind = in_array($before, [SocialPostApproval::Revision->value, SocialPostApproval::Approved->value], true) ? 'resent' : 'sent';
+                $userId = auth()->id();
+                DB::afterCommit(fn () => ($fresh = self::query()->find($post->id)) === null ? null : PostVersions::record($fresh, $kind, $userId));
+            }
             if ($post->wasRecentlyCreated || $post->wasChanged('media')) {
                 MediaLinks::sync($post);
             }
@@ -180,6 +213,16 @@ class SocialPost extends Model implements WorkspaceOwned
     public function autoDms(): HasMany
     {
         return $this->hasMany(SocialAutoDm::class);
+    }
+
+    /**
+     * v1.32 Version history, newest first.
+     *
+     * @return HasMany<SocialPostVersion, $this>
+     */
+    public function versions(): HasMany
+    {
+        return $this->hasMany(SocialPostVersion::class)->orderByDesc('version');
     }
 
     /**

@@ -45,6 +45,9 @@ use App\Http\Controllers\Api\V1\McpApprovalController;
 use App\Http\Controllers\Api\V1\MeController;
 use App\Http\Controllers\Api\V1\SampleDataController;
 use App\Http\Controllers\Api\V1\SessionController;
+use App\Http\Controllers\Api\V1\SharePlanController;
+use App\Http\Controllers\Api\V1\SpaceBoardController;
+use App\Http\Controllers\Api\V1\PostVersionController;
 use App\Http\Controllers\Api\V1\MyProfileController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\NotificationSettingsController;
@@ -316,6 +319,13 @@ Route::get('/content-plans/{token}/calendar.ics', [PlanCalendarController::class
 Route::get('/plan/{token}', [SocialPlanLinkController::class, 'show'])
     ->middleware('throttle:60,1')
     ->name('api.v1.plan-links.show');
+
+// v1.32 Share plan — creatif.space/{handle}/{slug}: only the approver (or the
+// owner's workspace) after signing in (401 sign_in_required, 403 approver_mismatch);
+// the answer carries the token for the /a/{token}/… decision routes.
+Route::get('/share/{handle}/{slug}', [SharePlanController::class, 'show'])
+    ->middleware('throttle:60,1')
+    ->name('api.v1.share.show');
 
 // A referral link was opened. Answers 204 whatever the code was: an
 // unknown one must not tell a stranger which codes exist.
@@ -937,4 +947,24 @@ Route::middleware(['auth:sanctum,mcp', EnforceTokenScope::class, EnsureNotPendin
     Route::patch('/me/notification-settings', [NotificationSettingsController::class, 'update'])
         ->middleware('throttle:30,1')
         ->name('api.v1.me.notification-settings.update');
+
+    // ── v1.32 (prototype → live, step 1) ──
+    // What's new seen (and other small account flags).
+    Route::patch('/me', [MeController::class, 'update'])->name('api.v1.me.update');
+    // Share plan: one fixed link per label or account; More › Shared plans.
+    Route::get('/shared-plans', [SharePlanController::class, 'index'])->name('api.v1.shared-plans.index');
+    Route::get('/client-labels/{clientLabel}/share', [SharePlanController::class, 'showLabel'])->name('api.v1.client-labels.share.show');
+    Route::patch('/client-labels/{clientLabel}/share', [SharePlanController::class, 'updateLabel'])->name('api.v1.client-labels.share.update');
+    Route::get('/social-accounts/{socialAccount}/share', [SharePlanController::class, 'showAccount'])->name('api.v1.social-accounts.share.show');
+    Route::patch('/social-accounts/{socialAccount}/share', [SharePlanController::class, 'updateAccount'])->name('api.v1.social-accounts.share.update');
+    // Version history + Edit an approved post (keep | back).
+    Route::get('/social-posts/{socialPost}/versions', [PostVersionController::class, 'index'])->name('api.v1.social-posts.versions');
+    Route::post('/social-posts/{socialPost}/edit-approved', [PostVersionController::class, 'editApproved'])
+        ->middleware('throttle:30,1')
+        ->name('api.v1.social-posts.edit-approved');
+    // Space (the brainstorm board): cards + account circles.
+    Route::get('/space', [SpaceBoardController::class, 'show'])->name('api.v1.space.show');
+    Route::put('/space', [SpaceBoardController::class, 'update'])
+        ->middleware('throttle:60,1')
+        ->name('api.v1.space.update');
 });

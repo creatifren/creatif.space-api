@@ -111,6 +111,7 @@ class User extends Authenticatable implements FilamentUser
             'email_verified_at' => 'datetime',
             'onboarded_at' => 'datetime',
             'tour_seen_at' => 'datetime',
+            'whats_new_seen_at' => 'datetime',
             'suspended_at' => 'datetime',
             'deletion_requested_at' => 'datetime',
             'is_staff' => 'boolean',

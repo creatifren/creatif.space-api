@@ -27,7 +27,7 @@ class SocialSettingsController extends Controller
      * client ({id, name, tags, client_id}), Compose's Hashtags button;
      * `first_comment` — Compose shows a First comment field (off by default).
      */
-    private const EMPTY = ['timetable' => [], 'labels' => [], 'templates' => [], 'views' => [], 'approval_default' => true, 'remind_approver' => true, 'saved_replies' => [], 'hashtag_sets' => [], 'first_comment' => false, 'reply_style' => null, 'caption_style' => null];
+    private const EMPTY = ['timetable' => [], 'labels' => [], 'templates' => [], 'views' => [], 'approval_default' => true, 'remind_approver' => true, 'saved_replies' => [], 'hashtag_sets' => [], 'first_comment' => false, 'reply_style' => null, 'caption_style' => null, 'saved_captions' => []];
 
     public function show(Request $request): JsonResponse
     {
@@ -74,6 +74,12 @@ class SocialSettingsController extends Controller
             'hashtag_sets.*.tags.*' => ['string', 'min:1', 'max:100'],
             'hashtag_sets.*.client_id' => ['present', 'nullable', 'string', 'max:26'],
             'first_comment' => ['sometimes', 'boolean'],
+            // v1.32 Saved captions (Compose › Saved; More › Post settings): text snippets, optionally per label.
+            'saved_captions' => ['sometimes', 'array', 'max:200'],
+            'saved_captions.*.id' => ['sometimes', 'nullable', 'string', 'max:40'],
+            'saved_captions.*.name' => ['required', 'string', 'min:1', 'max:60'],
+            'saved_captions.*.text' => ['required', 'string', 'min:1', 'max:2200'],
+            'saved_captions.*.label_id' => ['sometimes', 'nullable', 'string', 'max:26'],
             // v10.6 Preferences › Reply style: the workspace default for AI replies.
             ...\App\Support\ReplyStyle::rules('reply_style'),
             // v10.9.2 Preferences › Caption style: the default for Improve with AI (per client: client labels).
@@ -97,6 +103,9 @@ class SocialSettingsController extends Controller
         if (array_key_exists('hashtag_sets', $validated)) {
             $validated['hashtag_sets'] = self::hashtagSets($owner, $validated['hashtag_sets']);
         }
+        if (array_key_exists('saved_captions', $validated)) {
+            $validated['saved_captions'] = self::savedCaptions($owner, $validated['saved_captions']);
+        }
         if (array_key_exists('reply_style', $validated)) {
             $validated['reply_style'] = \App\Support\ReplyStyle::clean($validated['reply_style']);
         }
@@ -112,6 +121,24 @@ class SocialSettingsController extends Controller
         $owner->forceFill(['social_settings' => $settings])->save();
 
         return response()->json(['data' => $settings]);
+    }
+
+    /**
+     * Saved captions as stored: an id each (kept, or made), a label that is one of the owner's (else none).
+     *
+     * @param  list<array{id?: string|null, name: string, text: string, label_id?: string|null}>  $items
+     * @return list<array{id: string, name: string, text: string, label_id: string|null}>
+     */
+    private static function savedCaptions(User $owner, array $items): array
+    {
+        $labels = $owner->clientLabels()->pluck('ulid')->all();
+
+        return array_map(fn (array $item): array => [
+            'id' => (string) ($item['id'] ?? '') !== '' ? (string) $item['id'] : 'sc_'.Str::lower(Str::random(10)),
+            'name' => trim($item['name']),
+            'text' => $item['text'],
+            'label_id' => in_array($item['label_id'] ?? null, $labels, true) ? $item['label_id'] : null,
+        ], $items);
     }
 
     /**

@@ -24,6 +24,8 @@ use Illuminate\Support\Str;
  * @property string|null $approver_email
  * @property string|null $approver_name
  * @property bool $report_email
+ * @property string|null $slug v1.32 Share plan link creatif.space/{handle}/{slug}
+ * @property bool $share_ask v1.32 Share plan switch "Ask for approval" (off = view only)
  * @property bool $is_demo sample data (App\Support\SampleData)
  * @property array<string, mixed>|null $reply_style v10.6 own Reply style (null = the workspace default)
  */
@@ -31,14 +33,14 @@ class ClientLabel extends Model implements WorkspaceOwned
 {
     use HasSampleFlag;
 
-    protected $fillable = ['user_id', 'name', 'initials', 'color', 'approver_email', 'approver_name', 'report_email', 'reply_style'];
+    protected $fillable = ['user_id', 'name', 'initials', 'color', 'approver_email', 'approver_name', 'report_email', 'reply_style', 'slug', 'share_ask'];
 
     /** The colour presets the app offers; any #RRGGBB is accepted. */
     public const COLORS = ['#C4A27A', '#3E6A8A', '#2F4A3E', '#A34A3C', '#7A5AA8', '#C9822B'];
 
     protected function casts(): array
     {
-        return ['report_email' => 'boolean', 'reply_style' => 'array'];
+        return ['report_email' => 'boolean', 'reply_style' => 'array', 'share_ask' => 'boolean'];
     }
 
     protected static function booted(): void

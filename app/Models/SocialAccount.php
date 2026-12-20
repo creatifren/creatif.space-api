@@ -68,6 +68,9 @@ class SocialAccount extends Model implements WorkspaceOwned
         'network_unique_id',
         'network_webhook_reference_id',
         'removed_at',
+        // v1.32 Share plan for this one account.
+        'share_slug',
+        'share_ask',
     ];
 
     /**
@@ -82,6 +85,7 @@ class SocialAccount extends Model implements WorkspaceOwned
             'is_demo' => 'boolean',
             'status' => SocialAccountStatus::class,
             'connected_at' => 'datetime',
+            'share_ask' => 'boolean',
             'messages_scope_at' => 'datetime',
             'inbox_synced_at' => 'datetime',
             'followers_count' => 'integer',
