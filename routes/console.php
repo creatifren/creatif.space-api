@@ -3,6 +3,7 @@
 use App\Jobs\AggregateSpaceStats;
 use App\Jobs\ApplyMediaRetention;
 use App\Jobs\ExpireUnapprovedPosts;
+use App\Jobs\SendSharePlanMails;
 use App\Jobs\BackfillFileChecksums;
 use App\Jobs\ExpireSubscriptions;
 use App\Jobs\FailUnconfirmedPublishes;
@@ -170,6 +171,12 @@ Schedule::job(new SendApprovedHeldPosts)->everyFiveMinutes()->withoutOverlapping
  * (Share plan answer_hours, else its time) does not go out — Failed, owner told.
  */
 Schedule::job(new ExpireUnapprovedPosts)->everyFiveMinutes()->withoutOverlapping();
+
+/*
+ * v1.32 emails to Share plan approvers: invite once, a daily digest when
+ * something new waits, one deadline reminder per post.
+ */
+Schedule::job(new SendSharePlanMails)->hourlyAt(7)->withoutOverlapping();
 
 /*
  * The morning ops mail: failed jobs and failed publishes in the last 24h,
