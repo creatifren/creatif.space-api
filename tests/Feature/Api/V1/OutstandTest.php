@@ -329,6 +329,8 @@ describe('connecting', function () {
             'id' => 'k7gqh', 'network' => 'instagram', 'username' => 'loyaldigicard', 'tenant_id' => $user->ulid, 'isActive' => 1,
         ]], 'count' => 1, 'total' => 1])]);
 
+        // QA-14: the sync runs in defer() after the answer; here it runs at once.
+        $this->withoutDefer();
         $this->actingAs($user)->getJson('/api/v1/social-accounts')->assertOk()->assertJsonCount(1, 'data');
         $this->actingAs($user)->getJson('/api/v1/social-accounts')->assertOk();
         // The account list once (the follower-count refresh is a separate, queued call).

@@ -135,6 +135,7 @@ class SocialPostController extends Controller
                 ->get();
         // The small copies of every post's media in one files query.
         PostMediaVariants::prime($request, $posts);
+        MediaLinks::prime($posts);
         ClientBadges::prime($posts);
         PostSpaces::prime($posts);
 

@@ -18,6 +18,9 @@ use Illuminate\Support\Facades\DB;
  */
 final class MediaLinks
 {
+    /** Request attribute holding this request's signed links by file ulid. */
+    private const PRIMED = 'media-links.signed';
+
     private const KEY = '~/u/([0-9A-Za-z]{26})/([0-9A-Za-z]{26})(?:\.[A-Za-z0-9]{1,8})?$~';
 
     /** The file ulid a media URL points at, or null for any other URL. */
@@ -64,22 +67,79 @@ final class MediaLinks
         if ($ulids === []) {
             return $media;
         }
-        $files = File::query()->whereIn('ulid', $ulids)->get()->keyBy(fn (File $f) => strtoupper($f->ulid));
+        $urls = self::signed($ulids);
 
-        return array_map(function ($entry) use ($files) {
+        return array_map(function ($entry) use ($urls) {
             if (! is_array($entry)) {
                 return $entry;
             }
             foreach (['url', 'thumbnail_url'] as $key) {
                 $url = $entry[$key] ?? null;
                 $ulid = is_string($url) ? self::fileUlid($url) : null;
-                if ($ulid !== null && isset($files[$ulid])) {
-                    $entry[$key] = $files[$ulid]->url();
+                if ($ulid !== null && isset($urls[$ulid])) {
+                    $entry[$key] = $urls[$ulid];
                 }
             }
 
             return $entry;
         }, $media ?? []);
+    }
+
+    /**
+     * QA-14 (21 Dec 2026): a post list read the files of every post in its
+     * own query and signed each link again (600 posts on one account: one
+     * query and up to ten signatures per row, ~8 s). prime() reads the files
+     * of the whole list in one query and signs each file once; freshMedia
+     * then takes them from this request's map. Outside a request (jobs,
+     * console) nothing is kept and each call reads its own files.
+     *
+     * @param  iterable<SocialPost>  $posts
+     */
+    public static function prime(iterable $posts): void
+    {
+        $ulids = [];
+        foreach ($posts as $post) {
+            foreach (self::ulidsIn($post->media) as $ulid) {
+                $ulids[$ulid] = true;
+            }
+        }
+        if ($ulids !== []) {
+            self::signed(array_keys($ulids));
+        }
+    }
+
+    /**
+     * Fresh signed links by file ulid, for the files that still exist.
+     *
+     * @param  list<string>  $ulids
+     * @return array<string, string>
+     */
+    private static function signed(array $ulids): array
+    {
+        $request = app()->bound('request') && ! app()->runningInConsole() ? request() : null;
+        /** @var array<string, string|null> $known */
+        $known = $request === null ? [] : (array) $request->attributes->get(self::PRIMED, []);
+
+        $missing = array_values(array_filter($ulids, fn (string $u) => ! array_key_exists($u, $known)));
+        if ($missing !== []) {
+            foreach (array_chunk($missing, 500) as $chunk) {
+                $found = File::query()->whereIn('ulid', $chunk)->get()
+                    ->keyBy(fn (File $f) => strtoupper($f->ulid));
+                foreach ($chunk as $ulid) {
+                    $known[$ulid] = isset($found[$ulid]) ? $found[$ulid]->url() : null;
+                }
+            }
+            $request?->attributes->set(self::PRIMED, $known);
+        }
+
+        $out = [];
+        foreach ($ulids as $ulid) {
+            if (($known[$ulid] ?? null) !== null) {
+                $out[$ulid] = $known[$ulid];
+            }
+        }
+
+        return $out;
     }
 
     /**
