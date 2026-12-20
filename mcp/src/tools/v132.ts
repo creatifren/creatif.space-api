@@ -70,10 +70,9 @@ export const getSharePlanLink = defineTool({
     if (Boolean(args.client_id) === Boolean(args.channel_id)) {
       throw new ToolError('invalid_input', 'Pass exactly one of client_id or channel_id.', 'Call again with a client_id from list_clients, or a channel_id from list_channels.');
     }
-    const path = args.client_id
-      ? `/client-labels/${encodeURIComponent(args.client_id)}/share`
-      : `/social-accounts/${encodeURIComponent(args.channel_id as string)}/share`;
-    const { data } = await v1.get<{ data: V1SharePlan }>(path);
+    const { data } = args.client_id
+      ? await v1.get<{ data: V1SharePlan }>(`/client-labels/${encodeURIComponent(args.client_id)}/share`)
+      : await v1.get<{ data: V1SharePlan }>(`/social-accounts/${encodeURIComponent(args.channel_id as string)}/share`);
     return {
       id: data.id,
       for: data.kind === 'label' ? 'client' : 'channel',
