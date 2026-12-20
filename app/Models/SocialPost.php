@@ -54,6 +54,9 @@ class SocialPost extends Model implements WorkspaceOwned
     /** @use HasFactory<SocialPostFactory> */
     use HasFactory;
 
+    /** v1.32: the approval value before the current update (not a column). */
+    public ?string $approvalBefore = null;
+
     protected $fillable = [
         // Pre-generated in the controller so it can be sent to the provider
         // as external_id before the row exists.
@@ -136,14 +139,20 @@ class SocialPost extends Model implements WorkspaceOwned
             $post->provider ??= (string) config('services.social.provider');
         });
 
+        // v1.32: where approval stood before this save (read in saved below).
+        static::updating(function (self $post): void {
+            $raw = $post->getRawOriginal('approval');
+            $post->approvalBefore = $raw instanceof SocialPostApproval ? $raw->value : (is_string($raw) ? $raw : null);
+        });
+
         // Keep social_post_files in step with the media URLs (Media v2).
         static::saved(function (self $post): void {
             // v1.32 Version history: each time the client is asked (again).
             $attrs = $post->getAttributes();
             if (array_key_exists('approval', $attrs) && ! ($attrs['is_demo'] ?? false) && $post->approval === SocialPostApproval::Client
                 && ($post->wasRecentlyCreated || $post->wasChanged('approval'))) {
-                $before = $post->wasRecentlyCreated ? null : $post->getOriginal('approval');
-                $kind = in_array($before, [SocialPostApproval::Revision, SocialPostApproval::Approved], true) ? 'resent' : 'sent';
+                $before = $post->wasRecentlyCreated ? null : $post->approvalBefore;
+                $kind = in_array($before, [SocialPostApproval::Revision->value, SocialPostApproval::Approved->value], true) ? 'resent' : 'sent';
                 $userId = auth()->id();
                 DB::afterCommit(fn () => ($fresh = self::query()->find($post->id)) === null ? null : PostVersions::record($fresh, $kind, $userId));
             }

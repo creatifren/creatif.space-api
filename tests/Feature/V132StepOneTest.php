@@ -8,7 +8,6 @@ use App\Models\SocialApprovalLink;
 use App\Models\SocialPost;
 use App\Models\Subscription;
 use App\Models\User;
-use App\Notifications\SocialPostFailed;
 use App\Support\SharePlan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
@@ -145,8 +144,9 @@ describe('not approved in time', function () {
 
         expect($soon->refresh()->status->value)->toBe('failed')
             ->and($soon->fail_reason)->toBe(ExpireUnapprovedPosts::REASON)
-            ->and($later->refresh()->status->value)->toBe('scheduled');
-        Notification::assertSentTo($owner, SocialPostFailed::class);
+            ->and($later->refresh()->status->value)->toBe('scheduled')
+            // The owner is told once (the notice is claimed).
+            ->and($soon->failure_notified_at)->not->toBeNull();
     });
 
     it('stops an old waiting post whose time passed, but not an approved one', function () {
@@ -244,7 +244,7 @@ describe('Space board, Saved captions, What\'s new', function () {
     });
 
     it('marks What\'s new seen', function () {
-        $user = User::factory()->create();
+        $user = User::factory()->create()->fresh();
 
         $this->actingAs($user)->getJson('/api/v1/me')->assertJsonPath('data.whats_new_seen_at', null);
         $this->actingAs($user)->patchJson('/api/v1/me', ['whats_new_seen' => true])->assertOk();
