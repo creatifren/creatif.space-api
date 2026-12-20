@@ -59,6 +59,9 @@ class SocialPost extends Model implements WorkspaceOwned
 
     public bool $approvalUpdate = false;
 
+    /** One-shot: approval changes in the save under way (consumed in saved). */
+    public bool $approvalChanging = false;
+
     protected $fillable = [
         // Pre-generated in the controller so it can be sent to the provider
         // as external_id before the row exists.
@@ -145,9 +148,11 @@ class SocialPost extends Model implements WorkspaceOwned
         static::creating(function (self $post): void {
             $post->approvalUpdate = false;
             $post->approvalBefore = null;
+            $post->approvalChanging = true;
         });
         static::updating(function (self $post): void {
             $post->approvalUpdate = true;
+            $post->approvalChanging = $post->isDirty('approval');
             $raw = $post->getRawOriginal('approval');
             $post->approvalBefore = $raw instanceof SocialPostApproval ? $raw->value : (is_string($raw) ? $raw : null);
         });
@@ -155,9 +160,11 @@ class SocialPost extends Model implements WorkspaceOwned
         // Keep social_post_files in step with the media URLs (Media v2).
         static::saved(function (self $post): void {
             // v1.32 Version history: each time the client is asked (again).
+            $changing = $post->approvalChanging;
+            $post->approvalChanging = false;
             $attrs = $post->getAttributes();
             if (array_key_exists('approval', $attrs) && ! ($attrs['is_demo'] ?? false) && $post->approval === SocialPostApproval::Client
-                && (! $post->approvalUpdate || $post->wasChanged('approval'))) {
+                && $changing) {
                 $before = $post->approvalUpdate ? $post->approvalBefore : null;
                 $kind = in_array($before, [SocialPostApproval::Revision->value, SocialPostApproval::Approved->value], true) ? 'resent' : 'sent';
                 $userId = auth()->id();
