@@ -36,7 +36,7 @@ class InsightTopPostsController extends Controller
                 'posted_at' => $p['posted_at'],
                 'caption' => $p['caption'],
                 'url' => $p['url'],
-                'thumbnail_url' => $p['thumb_url'],
+                'thumbnail_url' => self::still($p['thumb_candidates'] ?? [$p['thumb_url']]),
                 'engagement' => $p['engagement'],
                 'likes' => $p['likes'],
                 'comments' => $p['comments'],
@@ -54,6 +54,30 @@ class InsightTopPostsController extends Controller
     }
 
     /** GET /insight/top-posts.csv — the same five posts as a CSV (one row each). */
+    /**
+     * The first candidate a browser can draw as a picture: a network may hand
+     * back a video file (a Reel with no cover) as the post's first media, and
+     * an <img> of an .mp4 is an empty tile (Rizal 20 Dec: thumbnails missing).
+     *
+     * @param  array<int, string|null>  $candidates
+     */
+    public static function still(array $candidates): ?string
+    {
+        foreach ($candidates as $url) {
+            if (! is_string($url) || $url === '') {
+                continue;
+            }
+            $path = strtolower((string) parse_url($url, PHP_URL_PATH));
+            if (preg_match('/\.(mp4|mov|m4v|webm|m3u8|mpd)$/', $path) === 1) {
+                continue;
+            }
+
+            return $url;
+        }
+
+        return null;
+    }
+
     public function csv(Request $request, InsightCollector $collector): StreamedResponse
     {
         $scope = InsightScope::fromRequest($request);
