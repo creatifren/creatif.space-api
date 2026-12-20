@@ -821,9 +821,8 @@ class OutstandService implements SocialProvider
         foreach ((array) ($payload['media'] ?? []) as $i => $m) {
             $url = (string) ($m['url'] ?? '');
             $filename = self::filename($url, (int) $i);
-            $this->hostedAsJpeg = false;
-            $hostedUrl = $this->hosted($url, $filename, $jpegForTikTok);
-            if ($this->hostedAsJpeg) {
+            [$hostedUrl, $asJpeg] = $this->hostedMedia($url, $filename, $jpegForTikTok);
+            if ($asJpeg) {
                 $filename = preg_replace('/\.png$/i', '.jpg', $filename) ?? $filename;
             }
             $item = ['url' => $hostedUrl, 'filename' => $filename];
@@ -1124,15 +1123,23 @@ class OutstandService implements SocialProvider
      * @throws RuntimeException|RequestException|ConnectionException when the copy cannot be made:
      *                                                               the send fails and its Credits come back
      */
-    /** Set by hosted(): the last file went out as a JPEG copy of a PNG. */
-    private bool $hostedAsJpeg = false;
+    private function hosted(string $url, string $filename): string
+    {
+        return $this->hostedMedia($url, $filename)[0];
+    }
 
-    private function hosted(string $url, string $filename, bool $pngAsJpeg = false): string
+    /**
+     * The media's URL on Outstand's host, and whether it went out as a JPEG
+     * copy of a PNG ($pngAsJpeg, for TikTok).
+     *
+     * @return array{0: string, 1: bool}
+     */
+    private function hostedMedia(string $url, string $filename, bool $pngAsJpeg = false): array
     {
         $file = MediaLinks::fileFor($url);
 
         if ($file === null) {
-            return $url;
+            return [$url, false];
         }
 
         $base = 'outstand:hosted:'.$file->ulid.':'.($file->checksum ?? (string) $file->size_bytes);
@@ -1141,9 +1148,7 @@ class OutstandService implements SocialProvider
         if ($wantJpeg) {
             $cachedJpeg = Cache::get($base.':jpg');
             if (is_string($cachedJpeg) && $cachedJpeg !== '') {
-                $this->hostedAsJpeg = true;
-
-                return $cachedJpeg;
+                return [$cachedJpeg, true];
             }
         }
 
@@ -1153,16 +1158,15 @@ class OutstandService implements SocialProvider
         if ($jpeg === null) {
             $cached = Cache::get($key);
             if (is_string($cached) && $cached !== '') {
-                return $cached;
+                return [$cached, false];
             }
         }
 
         if ($jpeg !== null) {
-            $this->hostedAsJpeg = true;
             $hosted = $this->uploadBytes($jpeg, preg_replace('/\.png$/i', '.jpg', $filename) ?? $filename.'.jpg', 'image/jpeg');
             Cache::put($key, $hosted, now()->addHours(self::HOSTED_CACHE_HOURS));
 
-            return $hosted;
+            return [$hosted, true];
         }
 
         $upload = $this->client()->post('/media/upload', ['filename' => $filename, 'content_type' => $file->mime_type])->throw();
@@ -1186,7 +1190,7 @@ class OutstandService implements SocialProvider
 
         Cache::put($key, $hosted, now()->addHours(self::HOSTED_CACHE_HOURS));
 
-        return $hosted;
+        return [$hosted, false];
     }
 
     /** Upload bytes we made ourselves (a JPEG copy) to Outstand's media host; returns its public URL. */
