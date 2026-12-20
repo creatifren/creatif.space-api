@@ -7,7 +7,7 @@ use App\Enums\SocialPostApproval;
 use App\Enums\SocialPostStatus;
 use App\Models\SocialApprovalLink;
 use App\Models\SocialPost;
-use App\Notifications\SocialPostFailed;
+use App\Notifications\ApprovalExpired;
 use App\Support\SharePlan;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -59,7 +59,7 @@ class ExpireUnapprovedPosts implements ShouldQueue
             if ($post->scheduled_at === null) {
                 continue;
             }
-            $hours = $this->answerHours($post, $hoursByUser);
+            [$hours, $approver] = $this->answerHours($post, $hoursByUser);
             $deadline = CarbonImmutable::instance($post->scheduled_at)->subHours($hours);
             if ($deadline->isFuture()) {
                 continue;
@@ -77,7 +77,7 @@ class ExpireUnapprovedPosts implements ShouldQueue
 
             try {
                 if ($post->claimFailureNotice()) {
-                    $post->user->notify(new SocialPostFailed($post));
+                    $post->user->notify(new ApprovalExpired($post, $approver));
                 }
             } catch (Throwable $e) {
                 Log::warning('approval.expired_notify_failed', ['post' => $post->id, 'error' => $e->getMessage()]);
@@ -89,9 +89,10 @@ class ExpireUnapprovedPosts implements ShouldQueue
      * The strictest deadline of the Share plans covering this post's
      * accounts; 0 (its time) when none does.
      *
-     * @param  array<int, array<int, array{hours: int, accounts: list<int>}>>  $cache
+     * @param  array<int, array<int, array{hours: int, accounts: list<int>, approver: ?string}>>  $cache
+     * @return array{0: int, 1: ?string} hours, and who was asked (for the owner's email)
      */
-    private function answerHours(SocialPost $post, array &$cache): int
+    private function answerHours(SocialPost $post, array &$cache): array
     {
         $cache[$post->user_id] ??= SocialApprovalLink::query()
             ->where('user_id', $post->user_id)
@@ -99,18 +100,24 @@ class ExpireUnapprovedPosts implements ShouldQueue
             ->whereNull('revoked_at')
             ->get()
             ->filter(fn (SocialApprovalLink $l) => SharePlan::asks($l))
-            ->map(fn (SocialApprovalLink $l) => ['hours' => min($l->answerHours(), self::MAX_HOURS), 'accounts' => SharePlan::accountIds($l)])
+            ->map(fn (SocialApprovalLink $l) => [
+                'hours' => min($l->answerHours(), self::MAX_HOURS),
+                'accounts' => SharePlan::accountIds($l),
+                'approver' => $l->clientLabel?->approver_name ?: ($l->approver_email === null ? null : explode('@', $l->approver_email)[0]),
+            ])
             ->values()
             ->all();
 
         $accounts = $post->targets->pluck('social_account_id')->map(fn ($id) => (int) $id)->all();
         $hours = 0;
+        $approver = null;
         foreach ($cache[$post->user_id] as $plan) {
-            if (array_intersect($accounts, $plan['accounts']) !== []) {
-                $hours = max($hours, $plan['hours']);
+            if (array_intersect($accounts, $plan['accounts']) !== [] && $plan['hours'] >= $hours) {
+                $hours = $plan['hours'];
+                $approver = $plan['approver'];
             }
         }
 
-        return $hours;
+        return [$hours, $approver];
     }
 }
