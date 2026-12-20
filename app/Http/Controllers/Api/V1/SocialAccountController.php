@@ -52,11 +52,16 @@ class SocialAccountController extends Controller
         $user = $request->user();
         if ((string) config("services.{$provider->name()}.key") !== ''
             && Cache::add('social-self-heal:'.$user->ulid, true, now()->addMinutes(self::SELF_HEAL_MINUTES))) {
-            try {
-                $this->syncFor($user, $provider);
-            } catch (Throwable $e) {
-                Log::warning('social.self_heal_failed', ['user' => $user->ulid, 'error' => $e->getMessage()]);
-            }
+            // QA-14 (21 Dec 2026): the relay call held the list ~4 s on an
+            // account with 25 channels. It runs after the answer is sent; a
+            // healed channel shows on the next load, as the comment says.
+            defer(function () use ($user, $provider): void {
+                try {
+                    $this->syncFor($user, $provider);
+                } catch (Throwable $e) {
+                    Log::warning('social.self_heal_failed', ['user' => $user->ulid, 'error' => $e->getMessage()]);
+                }
+            });
         }
 
         // Follower counts refresh in the background; this answers with the cached ones.
