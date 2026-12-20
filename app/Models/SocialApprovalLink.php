@@ -48,13 +48,16 @@ use Illuminate\Support\Str;
  * @property CarbonImmutable|null $last_reminded_at
  * @property CarbonImmutable|null $revoked_at
  * @property CarbonImmutable|null $created_at
+ * @property string|null $kind v1.32 Share plan: label | account (null = an older list or Content Plan link)
+ * @property string|null $slug v1.32 Share plan: creatif.space/{handle}/{slug}
+ * @property int $answer_hours v1.32: a post must be approved this many hours before its time
  * @property bool $is_demo sample data (App\Support\SampleData)
  */
 class SocialApprovalLink extends Model implements WorkspaceOwned
 {
     use HasSampleFlag;
 
-    protected $fillable = ['user_id', 'token', 'title', 'client_name', 'client_label_id', 'views', 'visibility', 'replaced_by_id', 'approver_email', 'approver_bound_at', 'opened_at', 'scope_from', 'scope_to', 'scope_timezone', 'scope_starts_at', 'scope_ends_at', 'scope_account_ids', 'reminders_enabled', 'reminded_at', 'calendar_version', 'calendar_disabled_at', 'expires_at', 'extended_at', 'last_reminded_at', 'revoked_at'];
+    protected $fillable = ['user_id', 'token', 'title', 'client_name', 'client_label_id', 'views', 'visibility', 'replaced_by_id', 'approver_email', 'approver_bound_at', 'opened_at', 'scope_from', 'scope_to', 'scope_timezone', 'scope_starts_at', 'scope_ends_at', 'scope_account_ids', 'kind', 'slug', 'answer_hours', 'reminders_enabled', 'reminded_at', 'calendar_version', 'calendar_disabled_at', 'expires_at', 'extended_at', 'last_reminded_at', 'revoked_at'];
 
     public function expired(): bool
     {
@@ -104,6 +107,7 @@ class SocialApprovalLink extends Model implements WorkspaceOwned
             'reminded_at' => 'datetime',
             'calendar_version' => 'integer',
             'calendar_disabled_at' => 'datetime',
+            'answer_hours' => 'integer',
         ];
     }
 
@@ -185,7 +189,25 @@ class SocialApprovalLink extends Model implements WorkspaceOwned
 
     public function isScoped(): bool
     {
-        return ($this->getAttributes()['scope_from'] ?? null) !== null;
+        // A Share plan is a Content Plan with no end: it shows what is
+        // planned on its label's (or one account's) accounts, as it changes.
+        return ($this->getAttributes()['scope_from'] ?? null) !== null || $this->isShare();
+    }
+
+    public const KIND_LABEL = 'label';
+
+    public const KIND_ACCOUNT = 'account';
+
+    /** v1.32 Share plan: one fixed link per label or per account. */
+    public function isShare(): bool
+    {
+        return in_array($this->getAttributes()['kind'] ?? null, [self::KIND_LABEL, self::KIND_ACCOUNT], true);
+    }
+
+    /** Hours before its time a post must be approved (Share plan default 24). */
+    public function answerHours(): int
+    {
+        return (int) ($this->getAttributes()['answer_hours'] ?? 24);
     }
 
     /**

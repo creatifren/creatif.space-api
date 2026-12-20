@@ -40,12 +40,14 @@ return new class extends Migration
         Schema::table('social_accounts', function (Blueprint $table) {
             $table->string('share_slug', 30)->nullable();
             $table->boolean('share_ask')->default(true);
+            $table->unique(['user_id', 'share_slug']);
         });
 
         Schema::table('social_approval_links', function (Blueprint $table) {
             $table->string('kind', 10)->nullable()->after('client_label_id');
             $table->string('slug', 30)->nullable()->after('kind');
             $table->unsignedSmallInteger('answer_hours')->default(24)->after('slug');
+            $table->index(['user_id', 'slug']);
         });
 
         Schema::create('social_post_versions', function (Blueprint $table) {
@@ -129,15 +131,21 @@ return new class extends Migration
         Schema::dropIfExists('space_hubs');
         Schema::dropIfExists('space_cards');
         Schema::dropIfExists('social_post_versions');
-        Schema::table('social_approval_links', fn (Blueprint $t) => $t->dropColumn(['kind', 'slug', 'answer_hours']));
-        Schema::table('social_accounts', fn (Blueprint $t) => $t->dropColumn(['share_slug', 'share_ask']));
+        Schema::table('social_approval_links', function (Blueprint $t) {
+            $t->dropIndex(['user_id', 'slug']);
+            $t->dropColumn(['kind', 'slug', 'answer_hours']);
+        });
+        Schema::table('social_accounts', function (Blueprint $t) {
+            $t->dropUnique(['user_id', 'share_slug']);
+            $t->dropColumn(['share_slug', 'share_ask']);
+        });
         Schema::table('client_labels', function (Blueprint $t) {
             $t->dropUnique(['user_id', 'slug']);
             $t->dropColumn(['slug', 'share_ask']);
         });
     }
 
-    /** a-z 0-9 -, 3–30 characters, unique among this user's labels. */
+    /** a-z 0-9 -, 3–30 characters, unique among this user's labels and Spaces (same URL space). */
     private static function freeSlug(int $userId, string $name, int $id): string
     {
         $base = trim(Str::of(Str::ascii($name))->lower()->replaceMatches('/[^a-z0-9]+/', '-')->trim('-')->value(), '-');
@@ -147,7 +155,8 @@ return new class extends Migration
         }
         $slug = $base;
         $n = 2;
-        while (DB::table('client_labels')->where('user_id', $userId)->where('slug', $slug)->where('id', '!=', $id)->exists()) {
+        while (DB::table('client_labels')->where('user_id', $userId)->where('slug', $slug)->where('id', '!=', $id)->exists()
+            || DB::table('spaces')->where('user_id', $userId)->where('slug', $slug)->exists()) {
             $slug = mb_substr($base, 0, 26).'-'.$n++;
         }
 

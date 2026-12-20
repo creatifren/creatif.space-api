@@ -24,4 +24,16 @@ class MeController extends Controller
 
         return new UserResource($user->load('handle'));
     }
+
+    /**
+     * v1.32: small account flags — today "What's new" seen (true = now, false = show it again).
+     */
+    public function update(Request $request): UserResource
+    {
+        $validated = $request->validate(['whats_new_seen' => ['required', 'boolean']]);
+        $user = $request->user();
+        $user->forceFill(['whats_new_seen_at' => $validated['whats_new_seen'] ? now() : null])->save();
+
+        return new UserResource($user->load('handle'));
+    }
 }

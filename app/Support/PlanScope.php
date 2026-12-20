@@ -63,6 +63,15 @@ final class PlanScope
         if (! $link->isScoped()) {
             return $link->posts();
         }
+        // v1.32 Share plan: no end, never drafts, the label's accounts as they are now.
+        if ($link->isShare()) {
+            return self::inRange(
+                self::workspacePosts($link)->where('social_posts.status', '!=', SocialPostStatus::Draft->value),
+                CarbonImmutable::now('UTC')->subDays(SharePlan::PAST_DAYS)->startOfDay(),
+                null,
+                SharePlan::accountIds($link),
+            );
+        }
 
         return self::inRange(self::workspacePosts($link), $link->scope_starts_at, $link->scope_ends_at, $link->scope_account_ids);
     }
@@ -155,7 +164,9 @@ final class PlanScope
     public static function decidability(SocialApprovalLink $link, SocialPost $post): array
     {
         $held = $post->status === SocialPostStatus::Scheduled
-            && in_array($post->approval, self::decidableFrom($link), true);
+            && in_array($post->approval, self::decidableFrom($link), true)
+            // Share plan with "Ask for approval" off: the client only looks.
+            && SharePlan::asks($link);
 
         if (! $held) {
             return ['decidable' => false, 'decidable_from' => null];
@@ -200,7 +211,7 @@ final class PlanScope
             return null;
         }
 
-        $ids = $link->scope_account_ids;
+        $ids = $link->isShare() ? SharePlan::accountIds($link) : $link->scope_account_ids;
 
         return [
             'date_from' => $link->scope_from?->format('Y-m-d'),
@@ -222,7 +233,7 @@ final class PlanScope
     public static function channels(SocialApprovalLink $link): array
     {
         $owner = Workspace::owner($link->user);
-        $ids = $link->isScoped() ? $link->scope_account_ids : null;
+        $ids = $link->isShare() ? SharePlan::accountIds($link) : ($link->isScoped() ? $link->scope_account_ids : null);
 
         return SocialAccount::query()
             ->where('user_id', $owner->id)

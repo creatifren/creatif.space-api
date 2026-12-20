@@ -1,0 +1,212 @@
+<?php
+
+namespace App\Support;
+
+use App\Models\ClientLabel;
+use App\Models\SocialAccount;
+use App\Models\SocialApprovalLink;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * Share plan (prototype v1.32, Rizal 19 Dec 23:39): one fixed link per label
+ * (all its accounts) or per account — creatif.space/{handle}/{slug}. It is a
+ * Content Plan link with no end (SocialApprovalLink kind label|account), so
+ * every decision route (/a/{token}/…) works on it unchanged.
+ *
+ * - Scheduled posts show by themselves, drafts never; published posts of
+ *   the last PAST_DAYS stay visible (what went out).
+ * - One switch, "Ask for approval" (share_ask): off = view only.
+ * - Only the approver (or someone in the owner's workspace) opens it, after
+ *   signing in — the slug can be guessed, so the sign-in is the lock.
+ * - A post not approved answer_hours (24) before its time does not go out
+ *   (ExpireUnapprovedPosts).
+ */
+final class SharePlan
+{
+    /** Published posts this far back stay on the link. */
+    public const PAST_DAYS = 30;
+
+    public const SLUG_RULE = '/^[a-z0-9](?:[a-z0-9-]{1,28})[a-z0-9]$/';
+
+    /** The live Share plan link of a label or an account, made on first use. */
+    public static function linkFor(ClientLabel|SocialAccount $target): SocialApprovalLink
+    {
+        $existing = self::existing($target);
+        if ($existing !== null) {
+            return $existing;
+        }
+
+        return DB::transaction(function () use ($target): SocialApprovalLink {
+            $owner = User::query()->findOrFail($target->user_id);
+            $slug = self::ensureSlug($target);
+            $isLabel = $target instanceof ClientLabel;
+
+            $link = SocialApprovalLink::create([
+                'user_id' => $owner->id,
+                'kind' => $isLabel ? SocialApprovalLink::KIND_LABEL : SocialApprovalLink::KIND_ACCOUNT,
+                'slug' => $slug,
+                'answer_hours' => 24,
+                'client_label_id' => $isLabel ? $target->id : null,
+                'scope_account_ids' => $isLabel ? null : [$target->id],
+                'scope_timezone' => $owner->timezone ?? config('app.timezone'),
+                // The client never sees the label's name (live rule), only the
+                // owner's name and the account handles.
+                'title' => $isLabel ? null : ('@'.ltrim((string) $target->username, '@')),
+                'client_name' => $isLabel ? $target->name : null,
+                'approver_email' => self::approverEmail($target),
+                'reminders_enabled' => false,
+            ]);
+            $link->forceFill(['is_demo' => (bool) ($target->getAttributes()['is_demo'] ?? false)])->saveQuietly();
+
+            return $link;
+        });
+    }
+
+    public static function existing(ClientLabel|SocialAccount $target): ?SocialApprovalLink
+    {
+        $query = SocialApprovalLink::query()->where('user_id', $target->user_id)->whereNull('revoked_at');
+
+        return $target instanceof ClientLabel
+            ? $query->where('kind', SocialApprovalLink::KIND_LABEL)->where('client_label_id', $target->id)->latest('id')->first()
+            // Few per user: filtered here (JSON contains differs per database).
+            : $query->where('kind', SocialApprovalLink::KIND_ACCOUNT)->latest('id')->get()
+                ->first(fn (SocialApprovalLink $l) => in_array($target->id, array_map('intval', (array) $l->scope_account_ids), true));
+    }
+
+    /** The label's or account's slug, given one from its name if it has none. */
+    public static function ensureSlug(ClientLabel|SocialAccount $target): string
+    {
+        $field = $target instanceof ClientLabel ? 'slug' : 'share_slug';
+        $current = $target->getAttribute($field);
+        if (is_string($current) && $current !== '') {
+            return $current;
+        }
+
+        $base = $target instanceof ClientLabel
+            ? (string) $target->name
+            : ((string) $target->username).'-'.$target->platform->value;
+        $slug = self::freeSlug((int) $target->user_id, $base, $target);
+        $target->forceFill([$field => $slug])->saveQuietly();
+
+        return $slug;
+    }
+
+    /** A slug from free text: a-z 0-9 -, 3–30, not taken by this user. */
+    public static function freeSlug(int $userId, string $text, ClientLabel|SocialAccount|null $except = null): string
+    {
+        $base = trim(Str::of(Str::ascii($text))->lower()->replaceMatches('/[^a-z0-9]+/', '-')->trim('-')->value(), '-');
+        $base = rtrim(mb_substr($base, 0, 26), '-');
+        if (mb_strlen($base) < 3) {
+            $base = 'plan-'.Str::lower(Str::random(4));
+        }
+        $slug = $base;
+        $n = 2;
+        while (self::taken($userId, $slug, $except)) {
+            $slug = $base.'-'.$n++;
+        }
+
+        return $slug;
+    }
+
+    /** Is creatif.space/{handle}/{slug} already used by a label, an account or a Space? */
+    public static function taken(int $userId, string $slug, ClientLabel|SocialAccount|null $except = null): bool
+    {
+        return ClientLabel::query()->where('user_id', $userId)->where('slug', $slug)
+            ->when($except instanceof ClientLabel, fn ($q) => $q->whereKeyNot($except->id))->exists()
+            || SocialAccount::query()->where('user_id', $userId)->where('share_slug', $slug)
+                ->when($except instanceof SocialAccount, fn ($q) => $q->whereKeyNot($except->id))->exists()
+            || DB::table('spaces')->where('user_id', $userId)->where('slug', $slug)->exists();
+    }
+
+    /** The label's approver; for one account, the approver of its first label that has one. */
+    public static function approverEmail(ClientLabel|SocialAccount $target): ?string
+    {
+        if ($target instanceof ClientLabel) {
+            return $target->approver_email;
+        }
+
+        return $target->clientLabels()->whereNotNull('approver_email')->orderBy('client_labels.id')->value('approver_email');
+    }
+
+    /**
+     * Keep the link in step with its label or account (slug, approver, name).
+     */
+    public static function sync(ClientLabel|SocialAccount $target): void
+    {
+        $link = self::existing($target);
+        if ($link === null) {
+            return;
+        }
+        $isLabel = $target instanceof ClientLabel;
+        $link->forceFill([
+            'slug' => $isLabel ? $target->slug : $target->share_slug,
+            'approver_email' => self::approverEmail($target),
+            'client_name' => $isLabel ? $target->name : $link->client_name,
+        ])->save();
+    }
+
+    /** Ask for approval on this link? (off = view only) */
+    public static function asks(SocialApprovalLink $link): bool
+    {
+        if (! $link->isShare()) {
+            return true;
+        }
+
+        return $link->kind === SocialApprovalLink::KIND_LABEL
+            ? (bool) (ClientLabel::query()->whereKey($link->client_label_id)->value('share_ask') ?? true)
+            : (bool) (SocialAccount::query()->whereKey(self::accountIds($link)[0] ?? 0)->value('share_ask') ?? true);
+    }
+
+    /**
+     * The accounts a Share plan covers right now (a label's change with it).
+     *
+     * @return list<int>
+     */
+    public static function accountIds(SocialApprovalLink $link): array
+    {
+        if ($link->kind === SocialApprovalLink::KIND_LABEL) {
+            return DB::table('client_label_social_account')->where('client_label_id', $link->client_label_id)
+                ->orderBy('social_account_id')->pluck('social_account_id')->map(fn ($id) => (int) $id)->values()->all();
+        }
+
+        return array_values(array_map('intval', (array) ($link->scope_account_ids ?? [])));
+    }
+
+    public static function url(SocialApprovalLink $link): ?string
+    {
+        $handle = $link->user->handle?->name;
+        if ($handle === null || $link->slug === null) {
+            return null;
+        }
+
+        return rtrim((string) config('app.public_url'), '/').'/'.$handle.'/'.$link->slug;
+    }
+
+    /**
+     * What the owner's app shows for a Share plan.
+     *
+     * @return array<string, mixed>
+     */
+    public static function toArray(SocialApprovalLink $link): array
+    {
+        $link->loadMissing('user.handle');
+
+        return [
+            'id' => $link->ulid,
+            'kind' => $link->kind,
+            'slug' => $link->slug,
+            'url' => self::url($link),
+            'title' => $link->kind === SocialApprovalLink::KIND_LABEL ? ($link->clientLabel?->name ?? $link->client_name) : $link->title,
+            'ask_for_approval' => self::asks($link),
+            'answer_hours' => $link->answerHours(),
+            'approver_email' => $link->approver_email,
+            'label_id' => $link->clientLabel?->ulid,
+            'account_ids' => SocialAccount::query()->whereIn('id', self::accountIds($link))->orderBy('id')->pluck('ulid')->all(),
+            'counts' => PlanScope::counts($link),
+            'opened_at' => $link->opened_at?->toIso8601String(),
+            'created_at' => $link->created_at?->toIso8601String(),
+        ];
+    }
+}

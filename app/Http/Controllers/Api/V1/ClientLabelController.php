@@ -65,6 +65,8 @@ class ClientLabelController extends Controller
         if (array_key_exists('account_ids', $validated)) {
             $label->accounts()->sync($this->ownAccountIds($request, $validated['account_ids'] ?? []));
         }
+        // v1.32: every label has its Share plan address from the start.
+        \App\Support\SharePlan::ensureSlug($label);
 
         ClientBadges::flush();
         return response()->json(['data' => $this->labelArray($request, $label->load('accounts:id,ulid,platform,username'))], 201);
@@ -90,6 +92,8 @@ class ClientLabelController extends Controller
             $fields['reply_style'] = \App\Support\ReplyStyle::clean($validated['reply_style']);
         }
         $clientLabel->update($fields);
+        // v1.32: the Share plan link follows its label's approver.
+        \App\Support\SharePlan::sync($clientLabel);
         if (array_key_exists('caption_style', $validated)) {
             \App\Support\CaptionStyle::setForClient($clientLabel, \App\Support\CaptionStyle::clean($validated['caption_style']));
         }
@@ -132,6 +136,7 @@ class ClientLabelController extends Controller
         }
         ClientBadges::flush();
         $socialAccount->clientLabels()->sync($ids);
+        \App\Support\SharePlan::sync($socialAccount);
 
         return response()->json(['data' => [
             'account_id' => $socialAccount->ulid,
@@ -197,6 +202,9 @@ class ClientLabelController extends Controller
             'approver_email' => $label->approver_email,
             'approver_name' => $label->approver_name,
             'report_email' => $label->report_email,
+            // v1.32 Share plan: creatif.space/{handle}/{slug} and its one switch.
+            'slug' => $label->slug,
+            'share_ask' => (bool) ($label->getAttributes()['share_ask'] ?? true),
             'reply_style' => $label->reply_style,
             'caption_style' => \App\Support\CaptionStyle::ofClient($label),
             'sample' => (bool) $label->is_demo,

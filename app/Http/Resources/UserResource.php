@@ -52,6 +52,8 @@ class UserResource extends JsonResource
             'onboarded_at' => $this->onboarded_at,
             // Null until the dashboard tour is finished or skipped (RF-004).
             'tour_seen_at' => $this->tour_seen_at,
+            // v1.32: the one "What's new" screen for people who used the old app.
+            'whats_new_seen_at' => array_key_exists('whats_new_seen_at', $this->resource->getAttributes()) ? $this->whats_new_seen_at : null,
             'created_at' => $this->created_at,
             // Account deletion: set while the account waits to be purged
             // (status pending_deletion); null otherwise.

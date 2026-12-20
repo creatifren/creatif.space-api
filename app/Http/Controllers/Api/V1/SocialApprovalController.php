@@ -377,6 +377,10 @@ class SocialApprovalController extends Controller
         }
 
         $scopeKeys = array_intersect_key($validated, array_flip(['date_from', 'date_to', 'timezone', 'channel_ids']));
+        // v1.32 Share plan: its accounts follow its label or account — change them there.
+        if ($link->isShare() && ($scopeKeys !== [] || isset($validated['add_post_ids']) || isset($validated['remove_post_ids']))) {
+            return response()->json(['message' => 'A Share plan shows every planned post on its accounts — change the label\'s accounts instead.', 'code' => 'share_plan_fixed'], 422);
+        }
         if ($link->isScoped() && (isset($validated['add_post_ids']) || isset($validated['remove_post_ids']))) {
             return response()->json(['message' => 'A Content Plan shows every post in its dates — change the dates or channels instead.', 'errors' => ['add_post_ids' => ['A Content Plan has no post list.']]], 422);
         }
@@ -815,6 +819,8 @@ class SocialApprovalController extends Controller
         return [
             'id' => $link->ulid,
             'url' => $link->url(),
+            // v1.32 Share plan (label | account): its fixed address, else null.
+            'share' => $link->isShare() ? ['kind' => $link->kind, 'slug' => $link->slug, 'url' => \App\Support\SharePlan::url($link)] : null,
             'title' => $link->title,
             'client_name' => $link->client_name,
             // v7: the client label (id, name, initials, colour); null on a link for no client.
