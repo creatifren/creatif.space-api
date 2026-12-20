@@ -296,6 +296,10 @@ Route::withoutMiddleware([EnsureFrontendRequestsAreStateful::class])
         Route::post('/a/{token}/email-link', [PublicApprovalController::class, 'emailLink'])
             ->middleware('throttle:5,1')
             ->name('api.v1.approval-links.email-link');
+        // v1.32 G37: the same, from the Share plan page creatif.space/{handle}/{slug}.
+        Route::post('/share/{handle}/{slug}/email-link', [SharePlanController::class, 'emailLink'])
+            ->middleware('throttle:5,1')
+            ->name('api.v1.share.email-link');
     });
 
 // Content Plan reminder opt-out, from the reminder email: the signed URL is

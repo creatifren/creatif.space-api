@@ -68,6 +68,7 @@ describe('throttles (numbers as in the PR body)', function () {
         'api.v1.approval-links.comment' => '30,1',
         'api.v1.approval-links.approve-all' => '10,1',
         'api.v1.approval-links.email-link' => '5,1',
+        'api.v1.share.email-link' => '5,1',
         // Approval links — owner
         'api.v1.social-approval-links.store' => '30,1',
         'api.v1.social-approval-links.update' => '30,1',

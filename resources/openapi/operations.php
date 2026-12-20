@@ -258,6 +258,7 @@ return [
     'api.v1.devices.destroy' => 'Forget this phone for push notifications (on sign-out)',
     // v1.32 (prototype → live, step 1)
     'api.v1.share.show' => 'Open a Share plan (creatif.space/{handle}/{slug}; signed-in approver)',
+    'api.v1.share.email-link' => 'Email the Share plan approver a one-time sign-in link (always 202)',
     'api.v1.me.update' => 'Update account flags (What\'s new seen)',
     'api.v1.shared-plans.index' => 'List Share plans (one per label or account)',
     'api.v1.client-labels.share.show' => 'A label\'s Share plan link (made on first use)',

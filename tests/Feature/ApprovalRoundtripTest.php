@@ -167,7 +167,7 @@ describe('the client decision survives a closing tab', function () {
 
         expect($middleware)->not->toContain(EnsureFrontendRequestsAreStateful::class)
             ->and(collect($middleware)->contains(fn ($m) => str_contains((string) $m, 'Throttle')))->toBeTrue();
-    })->with(['api.v1.approval-links.comment', 'api.v1.approval-links.email-link']);
+    })->with(['api.v1.approval-links.comment', 'api.v1.approval-links.email-link', 'api.v1.share.email-link']);
 
     it('starts no session and honours no login from the app\'s origin', function () {
         $owner = rtOwner();
