@@ -66,6 +66,11 @@ destructive; `send_approval_reminder`, `decide_approval`,
 | `list_spaces` | List Spaces | yes | no | no | Reads the user's Spaces. |
 | `create_space_from_files` | Create a draft Space from library files | no | no | no | Creates a private draft Space. |
 | `publish_space` | Publish a Space | no | yes | yes | Makes a Space public on the web (preview, then confirm). |
+| `list_galleries` | List Galleries | yes | no | no | Reads the user's Galleries (new name of list_spaces). |
+| `publish_gallery` | Publish a Gallery | no | yes | yes | Makes a Gallery public on the web (preview, then confirm). |
+| `get_share_plan_link` | Get a Share plan link | yes | no | no | Returns the fixed link only the client's approver can open after signing in. |
+| `list_saved_captions` | List saved captions | yes | no | no | Reads the user's saved caption text. |
+| `get_post_versions` | Get a post’s version history | yes | no | no | Reads what the client was shown for one post. |
 | `get_notification_settings` | Get the user’s notification settings | yes | no | no | Reads the user's email and push preferences. |
 | `update_notification_settings` | Turn creatif.space emails or push notifications on or off | no | no | no | Changes the user's own email and push preferences. |
 | `send_feedback` | Send feedback to the creatif.space team | no | no | no | Sends the user's feedback to creatif.space only. |

@@ -10,6 +10,12 @@
 
 export const FIRST_LINES: Record<string, string> = {
   list_pinterest_boards: 'Lists the boards of one Pinterest channel, so a Pin can name the board it goes to.',
+  // v1.32
+  get_share_plan_link: 'Gives the user the one fixed link where their client sees and approves the plan of a client or a channel.',
+  list_saved_captions: 'Lists the user\'s Saved captions, reusable caption text to start a post from.',
+  get_post_versions: 'Shows what a client was shown each time a post went to them, and edits kept after approval.',
+  list_galleries: 'Lists the user\'s Galleries and Blogs, the shareable pages of their files and posts.',
+  publish_gallery: 'Opens a draft Gallery to anyone with its link, after the user agrees to who can see it.',
   // Start here
   get_onboarding: 'Shows which getting-started steps the user has done and the one next step to suggest to them.',
   get_account_summary: 'Shows the user\'s plan, limits left, Credits, channels and storage in one call, so you know what they can do.',

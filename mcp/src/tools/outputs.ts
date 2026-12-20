@@ -82,6 +82,11 @@ export const OUTPUT_SCHEMAS: Record<string, z.ZodRawShape> = {
     count: z.number(),
     spaces: z.array(loose({ id: str, title: opt(str), status: opt(str), url: opt(str) })),
   },
+  list_galleries: {
+    next_cursor: z.string().nullable(),
+    count: z.number(),
+    spaces: z.array(loose({ id: str, title: opt(str), status: opt(str), url: opt(str) })),
+  },
   get_onboarding: {
     steps: z.array(loose({ key: str, label: str, done: z.boolean(), at: str.nullable() })),
     done_count: z.number(),
@@ -111,6 +116,9 @@ export const UNSTRUCTURED = new Set([
   'get_client_report',
   'list_clients',
   'list_hashtag_sets',
+  'list_saved_captions',
+  'get_share_plan_link',
+  'get_post_versions',
   'list_conversations',
   'list_approval_links',
   'list_shared_with_me',

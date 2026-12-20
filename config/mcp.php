@@ -127,6 +127,10 @@ return [
         'api.v1.social-approval-links.store' => 'approve',
         // send_approval_reminder: one email per link per 12 h (in the controller).
         'api.v1.social-approval-links.remind' => 'approve',
+        // v1.32: get_share_plan_link (made on first use, same link after), get_post_versions.
+        'api.v1.client-labels.share.show' => 'read',
+        'api.v1.social-accounts.share.show' => 'read',
+        'api.v1.social-posts.versions' => 'read',
         'api.v1.social-approval-links.show' => 'read',
         // get_approval_audit: the owner's own link, as CSV.
         'api.v1.social-approval-links.audit' => 'read',

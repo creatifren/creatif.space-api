@@ -117,6 +117,11 @@ redirect_uris, token_endpoint_auth_method: "none"}`. The API fetches it
 | `list_spaces` (status draft\|published\|archived, search, limit) — Pro/Max | read | `GET /spaces?tab&search` |
 | `create_space_from_files` (title, file_ids 1–100, view_mode) — always a Draft+Private Space, never published; Pro/Max | draft | `POST /spaces` with `file_ids` (checked before anything is created) |
 | `publish_space` (space_id, confirm) — Pro/Max | publish | preview `GET /spaces/{id}/publish-preview`; `confirm: true` → `POST /spaces/{id}/publish` |
+| `list_galleries` (status, search, limit) — new name of `list_spaces` (same answer) | read | `GET /spaces?tab&search` |
+| `publish_gallery` (space_id, confirm) — new name of `publish_space` (same flow) | publish | preview `GET /spaces/{id}/publish-preview`; `confirm: true` → `POST /spaces/{id}/publish` |
+| `get_share_plan_link` (client_id or channel_id) — the one fixed Share plan link, made on first use | read | `GET /client-labels/{id}/share` or `GET /social-accounts/{id}/share` |
+| `list_saved_captions` (client_id, limit, cursor) — Saved captions per client | read | `GET /me/social-settings` |
+| `get_post_versions` (post_id) — version history: sent, sent again, edited after approval | read | `GET /social-posts/{id}/versions` |
 | `get_approval_history` (post_id) — every decision on one post, oldest first: who (email masked), when, decision, comment | read | `GET /social-posts/{id}/approval-audit` |
 | `get_plan_calendar_link` (link_id) — ICS feed URL of a Content Plan (scheduled posts, first 60 characters of the caption); read-only, stable URL | read | `GET /social-approval-links/{id}/calendar` |
 | `get_approval_audit` (link_id) — every decision on one of the user's links: who, post, when, decision, comment; rows and CSV | read | `GET /social-approval-links/{id}/audit.csv` |
