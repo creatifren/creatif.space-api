@@ -133,12 +133,12 @@ class SocialSettingsController extends Controller
     {
         $labels = $owner->clientLabels()->pluck('ulid')->all();
 
-        return array_values(array_map(fn (array $item): array => [
+        return array_map(fn (array $item): array => [
             'id' => (string) ($item['id'] ?? '') !== '' ? (string) $item['id'] : 'sc_'.Str::lower(Str::random(10)),
             'name' => trim($item['name']),
             'text' => $item['text'],
             'label_id' => in_array($item['label_id'] ?? null, $labels, true) ? $item['label_id'] : null,
-        ], $items));
+        ], $items);
     }
 
     /**

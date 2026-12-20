@@ -171,7 +171,7 @@ final class SharePlan
                 ->orderBy('social_account_id')->pluck('social_account_id')->map(fn ($id) => (int) $id)->values()->all();
         }
 
-        return array_values(array_map('intval', (array) ($link->scope_account_ids ?? [])));
+        return array_map('intval', $link->scope_account_ids ?? []);
     }
 
     public static function url(SocialApprovalLink $link): ?string
@@ -198,7 +198,7 @@ final class SharePlan
             'kind' => $link->kind,
             'slug' => $link->slug,
             'url' => self::url($link),
-            'title' => $link->kind === SocialApprovalLink::KIND_LABEL ? ($link->clientLabel?->name ?? $link->client_name) : $link->title,
+            'title' => $link->kind === SocialApprovalLink::KIND_LABEL ? ($link->clientLabel->name ?? $link->client_name) : $link->title,
             'ask_for_approval' => self::asks($link),
             'answer_hours' => $link->answerHours(),
             'approver_email' => $link->approver_email,

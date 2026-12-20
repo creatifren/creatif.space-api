@@ -89,7 +89,7 @@ class ExpireUnapprovedPosts implements ShouldQueue
      * The strictest deadline of the Share plans covering this post's
      * accounts; 0 (its time) when none does.
      *
-     * @param  array<int, list<array{hours: int, accounts: list<int>}>>  $cache
+     * @param  array<int, array<int, array{hours: int, accounts: list<int>}>>  $cache
      */
     private function answerHours(SocialPost $post, array &$cache): int
     {
