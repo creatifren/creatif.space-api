@@ -329,8 +329,10 @@ describe('connecting', function () {
             'id' => 'k7gqh', 'network' => 'instagram', 'username' => 'loyaldigicard', 'tenant_id' => $user->ulid, 'isActive' => 1,
         ]], 'count' => 1, 'total' => 1])]);
 
-        $this->actingAs($user)->getJson('/api/v1/social-accounts')->assertOk()->assertJsonCount(1, 'data');
+        // QA-14: the sync runs after the answer (defer), so the healed
+        // channel shows from the next load on.
         $this->actingAs($user)->getJson('/api/v1/social-accounts')->assertOk();
+        $this->actingAs($user)->getJson('/api/v1/social-accounts')->assertOk()->assertJsonCount(1, 'data');
         // The account list once (the follower-count refresh is a separate, queued call).
         expect(Http::recorded(fn ($r) => ! str_contains($r->url(), '/metrics')))->toHaveCount(1);
 
