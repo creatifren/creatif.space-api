@@ -170,8 +170,8 @@ it('leaves a destination waiting out a platform limit alone', function () {
     Http::assertNothingSent();
 });
 
-it('runs every minute', function () {
+it('runs every minute, plus a daily 90-day sweep', function () {
     $events = collect(app(Schedule::class)->events())->filter(fn ($e) => str_contains((string) $e->description, 'FailUnconfirmedPublishes'));
-    expect($events)->toHaveCount(1)
-        ->and($events->first()->expression)->toBe('* * * * *');
+    expect($events)->toHaveCount(2)
+        ->and($events->pluck('expression')->sort()->values()->all())->toBe(['* * * * *', '10 22 * * *']);
 });
