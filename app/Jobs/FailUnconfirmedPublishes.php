@@ -33,7 +33,9 @@ use Throwable;
  *
  * Destinations waiting out a platform limit (retry_at) or being retried
  * (retry_provider_post_id) have their own clock and are left alone. Only
- * the last LOOKBACK_HOURS are looked at.
+ * the last LOOKBACK_HOURS are looked at — except the daily wide sweep
+ * (WIDE_LOOKBACK_HOURS, 20 Dec 2026), which settles posts that fell out of
+ * that window while still pending (YouTube Shorts left "scheduled" for weeks).
  */
 class FailUnconfirmedPublishes implements ShouldQueue
 {
@@ -42,6 +44,11 @@ class FailUnconfirmedPublishes implements ShouldQueue
     public const AFTER_MINUTES = 5;
 
     public const LOOKBACK_HOURS = 24;
+
+    /** The daily sweep looks back this far (90 days). */
+    public const WIDE_LOOKBACK_HOURS = 2160;
+
+    public function __construct(public int $lookbackHours = self::LOOKBACK_HOURS) {}
 
     private const BATCH = 100;
 
@@ -52,7 +59,7 @@ class FailUnconfirmedPublishes implements ShouldQueue
 
     public function handle(SocialPostRelay $relay, SocialProviders $providers): void
     {
-        $stale = self::candidates()->limit(self::BATCH)->get(['id', 'user_id']);
+        $stale = self::candidates($this->lookbackHours)->limit(self::BATCH)->get(['id', 'user_id']);
         if ($stale->isEmpty()) {
             return;
         }
@@ -67,7 +74,7 @@ class FailUnconfirmedPublishes implements ShouldQueue
         }
 
         foreach ($stale as $row) {
-            $post = self::candidates()->with(['targets.account', 'user'])->find($row->id);
+            $post = self::candidates($this->lookbackHours)->with(['targets.account', 'user'])->find($row->id);
             if ($post === null) {
                 continue;
             }
@@ -112,7 +119,7 @@ class FailUnconfirmedPublishes implements ShouldQueue
      *
      * @return Builder<SocialPost>
      */
-    private static function candidates(): Builder
+    private static function candidates(int $lookbackHours = self::LOOKBACK_HOURS): Builder
     {
         $due = now()->subMinutes(self::AFTER_MINUTES);
 
@@ -120,7 +127,7 @@ class FailUnconfirmedPublishes implements ShouldQueue
             ->real()
             ->where('status', SocialPostStatus::Scheduled)
             ->whereNotNull('provider_post_id')
-            ->where('updated_at', '>', now()->subHours(self::LOOKBACK_HOURS))
+            ->where('updated_at', '>', now()->subHours($lookbackHours))
             ->where(fn (Builder $q) => $q
                 ->where(fn (Builder $now) => $now->whereNull('scheduled_at')->where('updated_at', '<=', $due))
                 ->orWhere(fn (Builder $slot) => $slot->whereNotNull('scheduled_at')->where('scheduled_at', '<=', UtcDateTime::bind($due))))
