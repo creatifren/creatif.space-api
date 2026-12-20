@@ -233,10 +233,14 @@ class SocialPostController extends Controller
         $validated = $request->validate([
             // Facebook's cap — the largest of the nine; per-platform limits
             // are the composer's concern.
-            'caption' => ['required', 'string', 'max:63206'],
+            // QA-03 (prototype G09 Space Upload / Library, decision 19 Dec
+            // "drafts without any connected account"): a draft may have no
+            // caption and no account yet — a photo on the Space board. Both
+            // are needed when it is sent (send() refuses before anything).
+            'caption' => ['required_unless:draft,true', 'nullable', 'string', 'max:63206'],
             // v10.2: posted as the first comment on IG / FB / LinkedIn once live.
             'first_comment' => ['sometimes', 'nullable', 'string', 'max:2200'],
-            'account_ids' => ['required', 'array', 'min:1', 'max:20'],
+            'account_ids' => ['required_unless:draft,true', 'array', 'max:20'],
             'account_ids.*' => ['string'],
             // Per-account caption override: { <account ulid>: "text" }.
             'captions' => ['sometimes', 'array'],
@@ -296,7 +300,11 @@ class SocialPostController extends Controller
             PlanQuota::requireClientApprovals($user);
         }
         $draft = (bool) ($validated['draft'] ?? false);
-        $ids = array_values(array_unique($validated['account_ids']));
+        $validated['caption'] = (string) ($validated['caption'] ?? '');
+        $ids = array_values(array_unique($validated['account_ids'] ?? []));
+        if ($draft && trim($validated['caption']) === '' && ($validated['media'] ?? []) === []) {
+            throw ValidationException::withMessages(['caption' => 'Write a caption or add a photo or video.']);
+        }
         $sendsNow = $approval === null && ! $draft;
         $scheduledAt = isset($validated['scheduled_at'])
             ? self::instant($validated['scheduled_at'])
@@ -475,9 +483,13 @@ class SocialPostController extends Controller
         Gate::allowIf(fn ($user) => $socialPost->user_id === $user->id);
 
         $validated = $request->validate([
-            'caption' => ['sometimes', 'string', 'max:63206'],
+            'caption' => ['sometimes', 'nullable', 'string', 'max:63206'],
             'first_comment' => ['sometimes', 'nullable', 'string', 'max:2200'],
             'scheduled_at' => ['sometimes', 'date', 'after:now'],
+            // QA-03: a draft's accounts (Space: dropped on an account circle,
+            // moved to another, or taken off). Drafts only; [] = none yet.
+            'account_ids' => ['sometimes', 'array', 'max:20'],
+            'account_ids.*' => ['string', 'distinct'],
             // Replaces the post's media (the composer's list, as on create).
             'media' => ['sometimes', 'array', 'max:10'],
             'media.*.url' => ['required', 'url:https'],
@@ -556,6 +568,49 @@ class SocialPostController extends Controller
                 }
             }
             unset($validated['options']);
+            if ($validated === []) {
+                return new SocialPostResource($socialPost->load('targets.account'));
+            }
+        }
+
+        if (array_key_exists('caption', $validated) && $validated['caption'] === null) {
+            if ($socialPost->status !== SocialPostStatus::Draft) {
+                throw ValidationException::withMessages(['caption' => 'The caption field is required.']);
+            }
+            $validated['caption'] = '';
+        }
+
+        // QA-03: a draft's accounts change here (never sent, so nothing at
+        // the relay). A channel that stays keeps its own caption and options.
+        if (array_key_exists('account_ids', $validated)) {
+            if ($socialPost->status !== SocialPostStatus::Draft) {
+                return response()->json([
+                    'message' => 'Accounts can only change on a draft.',
+                    'code' => 'not_editable',
+                ], 409);
+            }
+            $ids = array_values(array_unique($validated['account_ids']));
+            $accounts = $request->user()->socialAccounts()->whereIn('ulid', $ids)->get();
+            if ($accounts->count() !== count($ids)) {
+                throw ValidationException::withMessages(['account_ids' => 'One or more accounts are not connected accounts of yours.']);
+            }
+            AccountReconnectRequired::unlessUsable($accounts);
+            DB::transaction(function () use ($socialPost, $accounts): void {
+                $keep = $accounts->pluck('id')->all();
+                $socialPost->targets()->whereNotIn('social_account_id', $keep)->delete();
+                $have = $socialPost->targets()->pluck('social_account_id')->all();
+                foreach ($accounts as $account) {
+                    if (! in_array($account->id, $have, true)) {
+                        $socialPost->targets()->create([
+                            'social_account_id' => $account->id,
+                            'configuration' => null,
+                            'status' => SocialPostTargetStatus::Pending,
+                        ]);
+                    }
+                }
+            });
+            unset($validated['account_ids']);
+            $socialPost->unsetRelation('targets');
             if ($validated === []) {
                 return new SocialPostResource($socialPost->load('targets.account'));
             }
@@ -851,6 +906,13 @@ class SocialPostController extends Controller
 
         if ($socialPost->status !== SocialPostStatus::Draft) {
             return response()->json(['message' => 'Only a draft can be sent from here.'], 422);
+        }
+        // A Space draft (QA-03) may have no account or caption yet.
+        if (! $socialPost->targets()->exists()) {
+            throw ValidationException::withMessages(['account_ids' => 'Pick at least one account for this post first.']);
+        }
+        if (trim((string) $socialPost->caption) === '' && ($socialPost->media ?? []) === []) {
+            throw ValidationException::withMessages(['caption' => 'Write a caption or add a photo or video first.']);
         }
 
         // A send with many photos can take a minute at the relay: it runs to

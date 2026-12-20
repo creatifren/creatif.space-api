@@ -541,3 +541,59 @@ describe('swap', function () {
         $this->actingAs($user)->postJson('/api/v1/social-posts/swap', ['a' => $a->ulid, 'b' => $b->ulid])->assertUnprocessable();
     });
 });
+
+describe('Space drafts without an account (QA-03)', function () {
+    it('saves a photo draft with no account or caption, then takes accounts and sends', function () {
+        Http::fake(['api.postforme.test/*' => Http::response(['id' => 'post_s', 'status' => 'scheduled'])]);
+        $user = User::factory()->create();
+        $a = SocialAccount::factory()->for($user)->create();
+        $b = SocialAccount::factory()->for($user)->create();
+
+        // Neither caption nor media: refused.
+        $this->actingAs($user)->postJson('/api/v1/social-posts', ['draft' => true])
+            ->assertUnprocessable()->assertJsonValidationErrors('caption');
+        // Not a draft: accounts and caption are still required.
+        $this->actingAs($user)->postJson('/api/v1/social-posts', ['media' => [['url' => 'https://cdn.example.test/p.jpg']]])
+            ->assertUnprocessable()->assertJsonValidationErrors(['caption', 'account_ids']);
+
+        $id = $this->actingAs($user)
+            ->postJson('/api/v1/social-posts', ['media' => [['url' => 'https://cdn.example.test/p.jpg']], 'draft' => true])
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'draft')
+            ->assertJsonPath('data.caption', '')
+            ->assertJsonCount(0, 'data.targets')
+            ->json('data.id');
+
+        // No account yet: sending is refused before anything.
+        $this->actingAs($user)->postJson("/api/v1/social-posts/{$id}/send", ['scheduled_at' => now()->addDay()->toIso8601String()])
+            ->assertUnprocessable()->assertJsonValidationErrors('account_ids');
+        Http::assertNothingSent();
+
+        // Dropped on account A, then moved to B.
+        $this->actingAs($user)->patchJson("/api/v1/social-posts/{$id}", ['account_ids' => [$a->ulid]])
+            ->assertOk()->assertJsonCount(1, 'data.targets')->assertJsonPath('data.targets.0.account.id', $a->ulid);
+        $this->actingAs($user)->patchJson("/api/v1/social-posts/{$id}", ['account_ids' => [$b->ulid], 'caption' => 'Hello'])
+            ->assertOk()->assertJsonCount(1, 'data.targets')->assertJsonPath('data.targets.0.account.id', $b->ulid)
+            ->assertJsonPath('data.caption', 'Hello');
+
+        // Someone else's account is refused.
+        $other = SocialAccount::factory()->create();
+        $this->actingAs($user)->patchJson("/api/v1/social-posts/{$id}", ['account_ids' => [$other->ulid]])
+            ->assertUnprocessable()->assertJsonValidationErrors('account_ids');
+
+        Credits::grant($user, Credits::PER_SEND, 'Test');
+        $this->actingAs($user)
+            ->postJson("/api/v1/social-posts/{$id}/send", ['scheduled_at' => now()->addDay()->toIso8601String()])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'scheduled');
+    });
+
+    it('changes accounts on drafts only', function () {
+        $user = User::factory()->create();
+        $a = SocialAccount::factory()->for($user)->create();
+        $post = SocialPost::factory()->for($user)->create(['status' => 'scheduled', 'scheduled_at' => now()->addDay()]);
+
+        $this->actingAs($user)->patchJson("/api/v1/social-posts/{$post->ulid}", ['account_ids' => [$a->ulid]])
+            ->assertStatus(409)->assertJsonPath('code', 'not_editable');
+    });
+});
