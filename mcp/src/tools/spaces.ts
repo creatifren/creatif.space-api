@@ -269,4 +269,45 @@ export const publishSpace = defineTool({
   },
 });
 
-export const spaceTools = [listSpaces, createSpaceFromFiles, publishSpace];
+/*
+ * v1.32 (Rizal 20 Dec): the brainstorm board in the app is now called
+ * "Space", and the old Spaces (Gallery + Blog) are Galleries. New names, so
+ * Claude does not confuse the two; list_spaces / publish_space stay as
+ * aliases with the same behaviour (connected clients may still call them).
+ */
+export const listGalleries = defineTool({
+  ...listSpaces,
+  name: 'list_galleries',
+  title: 'List Galleries',
+  description: describeTool({
+    does: 'Lists the user’s Galleries and Blogs (shareable pages of library files and posts), most recently changed first, with status, visibility, file count and the link of each published one.',
+    when: 'to find a Gallery id before publish_gallery, or to see which Galleries are live and their links. Same as list_spaces (its old name). Not the Space board in the app, which is where posts are planned.',
+    example: 'list_galleries { "status": "draft" } → { count, spaces: [{ id, title, status, type: "gallery", visibility, items_count, url, updated_at }] }',
+    rules: 'url is set only for a published Gallery (and only once the account has a username). visibility "link" (the default) means anyone with the link can open it once published; "public" is also listed on the profile; "private" opens for nobody but the user. type is gallery or blog.',
+    errors: [
+      ['plan_required', 'details.feature spaces — tell the user Galleries are not available on their plan, do not retry'],
+      ['upstream_unavailable', 'wait a minute and call again'],
+    ],
+  }),
+});
+
+export const publishGallery = defineTool({
+  ...publishSpace,
+  name: 'publish_gallery',
+  title: 'Publish a Gallery',
+  description: describeTool({
+    does: 'Publishes a draft Gallery so anyone with its link can open it, after the user agrees to a preview of the link, who can open it and the files. Same as publish_space (its old name).',
+    when: 'only when the user wants the Gallery live now; list_galleries finds ids. Two steps: call with confirm false (default) to get the preview; show it to the user, and only after they explicitly agree call again with confirm: true.',
+    example: 'publish_gallery { "space_id": "01JS…" } → preview; then publish_gallery { "space_id": "01JS…", "confirm": true } → { space: { status: "published", url }, note }',
+    rules: 'The confirm publishes exactly what that preview showed (valid 10 minutes). Unpublishing is done in creatif.space.',
+    errors: [
+      ['preview_stale', 'nothing was published; show the user the new preview in details.preview and confirm again only if they agree'],
+      ['plan_required', 'details.feature spaces — pass the message to the user as it is, do not retry'],
+      ['not_found', 'find the id with list_galleries'],
+      ['upstream_unavailable', 'check list_galleries before calling again — it may be live'],
+    ],
+  }),
+  notFound: { what: 'That Gallery', next: 'Check the Gallery id with list_galleries and call again.' },
+});
+
+export const spaceTools = [listSpaces, createSpaceFromFiles, publishSpace, listGalleries, publishGallery];

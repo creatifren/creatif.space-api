@@ -158,7 +158,19 @@ exports[`tool annotations > match the snapshot 1`] = `
     "openWorld": false,
     "readOnly": true,
   },
+  "get_post_versions": {
+    "destructive": false,
+    "idempotent": true,
+    "openWorld": false,
+    "readOnly": true,
+  },
   "get_report_settings": {
+    "destructive": false,
+    "idempotent": true,
+    "openWorld": false,
+    "readOnly": true,
+  },
+  "get_share_plan_link": {
     "destructive": false,
     "idempotent": true,
     "openWorld": false,
@@ -224,6 +236,12 @@ exports[`tool annotations > match the snapshot 1`] = `
     "openWorld": false,
     "readOnly": true,
   },
+  "list_galleries": {
+    "destructive": false,
+    "idempotent": true,
+    "openWorld": false,
+    "readOnly": true,
+  },
   "list_hashtag_sets": {
     "destructive": false,
     "idempotent": true,
@@ -237,6 +255,12 @@ exports[`tool annotations > match the snapshot 1`] = `
     "readOnly": true,
   },
   "list_posts": {
+    "destructive": false,
+    "idempotent": true,
+    "openWorld": false,
+    "readOnly": true,
+  },
+  "list_saved_captions": {
     "destructive": false,
     "idempotent": true,
     "openWorld": false,
@@ -267,6 +291,12 @@ exports[`tool annotations > match the snapshot 1`] = `
     "readOnly": true,
   },
   "publish_blog_post": {
+    "destructive": true,
+    "idempotent": true,
+    "openWorld": true,
+    "readOnly": false,
+  },
+  "publish_gallery": {
     "destructive": true,
     "idempotent": true,
     "openWorld": true,

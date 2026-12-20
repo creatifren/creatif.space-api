@@ -110,6 +110,7 @@ describe('401 flow', () => {
         'get_notification_settings', 'update_notification_settings',
         'create_insight_share_link', 'revoke_insight_share_link',
         'get_plan_calendar_link',
+        'list_galleries', 'publish_gallery', 'get_share_plan_link', 'list_saved_captions', 'get_post_versions',
       ].sort(),
     );
     for (const tool of tools) {

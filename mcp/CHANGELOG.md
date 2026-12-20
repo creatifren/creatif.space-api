@@ -7,6 +7,15 @@ Versions of the remote MCP server at `https://mcp.creatif.space/mcp`
 
 ## Unreleased
 
+v1.32 (20 Dec 2026, API #335):
+
+72 tools (was 67).
+
+- New: `get_share_plan_link` — the one fixed Share plan link of a client or a channel (creatif.space/{username}/{slug}); only the approver opens it after signing in.
+- New: `list_saved_captions` — the user's Saved captions (Post settings › Saved captions), per client.
+- New: `get_post_versions` — what the client was shown each time (sent, sent again) and edits kept after approval.
+- New names: `list_galleries` and `publish_gallery` (the old Spaces are Galleries; "Space" is now the planning board in the app). `list_spaces` and `publish_space` stay as aliases.
+
 Alt text per image (28 Nov 2026): `draft_post` and `update_post` take `alt_texts` (`{ "<file id or media url>": "text" }`, up to 1,000 characters; `""` removes it on update); `get_post` and every post result return `alt_texts` keyed by media url. Bluesky gets it per image, Instagram and Pinterest the first image's; X, LinkedIn, Threads and Facebook not yet.
 
 Unlimited like the app (27 Nov 2026): no daily send limit for connected apps or API keys (every send is paid in Credits). `get_credits` drops `mcp_daily_sends`; send previews drop `sends_left_today`; the `daily_cap_reached` error is gone.

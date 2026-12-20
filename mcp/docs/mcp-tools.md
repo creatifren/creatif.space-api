@@ -2,7 +2,7 @@
 
 <!-- Generated from the served tool list by `npm run docs:tools` (in mcp/). Do not edit by hand: test/tools-doc.test.ts fails in CI when this file is out of date. -->
 
-67 tools on `https://mcp.creatif.space/mcp`, in the order `tools/list` gives them. Scope is the OAuth permission a tool needs; the hints are its MCP annotations.
+72 tools on `https://mcp.creatif.space/mcp`, in the order `tools/list` gives them. Scope is the OAuth permission a tool needs; the hints are its MCP annotations.
 
 | Tool | Title | Scope | Read-only | Destructive |
 |---|---|---|---|---|
@@ -39,6 +39,8 @@
 | [`list_spaces`](#list_spaces) | List Spaces | `read` | yes | no |
 | [`create_space_from_files`](#create_space_from_files) | Create a draft Space from library files | `draft` | no | no |
 | [`publish_space`](#publish_space) | Publish a Space | `publish` | no | yes |
+| [`list_galleries`](#list_galleries) | List Galleries | `read` | yes | no |
+| [`publish_gallery`](#publish_gallery) | Publish a Gallery | `publish` | no | yes |
 | [`get_approval_audit`](#get_approval_audit) | Get the approval audit of a link | `read` | yes | no |
 | [`get_approval_history`](#get_approval_history) | Get the approval history of a post | `read` | yes | no |
 | [`get_connect_link`](#get_connect_link) | Get a link to connect a channel | `read` | yes | no |
@@ -73,6 +75,9 @@
 | [`list_failed_posts`](#list_failed_posts) | List failed posts | `read` | yes | no |
 | [`get_onboarding`](#get_onboarding) | Get the setup checklist | `read` | yes | no |
 | [`list_pinterest_boards`](#list_pinterest_boards) | List Pinterest boards | `read` | yes | no |
+| [`get_share_plan_link`](#get_share_plan_link) | Get a Share plan link | `read` | yes | no |
+| [`list_saved_captions`](#list_saved_captions) | List saved captions | `read` | yes | no |
+| [`get_post_versions`](#get_post_versions) | Get a post’s version history | `read` | yes | no |
 
 ## list_channels
 
@@ -781,6 +786,50 @@ Example: publish_space { "space_id": "01JS…" } → preview; then publish_space
 The confirm publishes exactly what that preview showed (a signed confirm_token kept by the server, valid 10 minutes). Spaces are not included on every plan; the plan sets how many can be published at once. Unpublishing is done in creatif.space.
 
 Errors → next step: preview_stale → nothing was published; show the user the new preview in details.preview and confirm again only if they agree; plan_required → details.feature spaces — pass the message to the user as it is, do not retry; invalid_input → every published-Space slot is in use: the user archives another Space in creatif.space first; not_found → find the id with list_spaces; scope_missing → reconnect and allow "publish"; upstream_unavailable → check list_spaces before calling again — it may be live; forbidden (403) → this seat or connection may not do this (e.g. a viewer, or a permission the connection was not given): the workspace owner or an editor can, or the user does it in creatif.space; do not retry.
+
+| Input | Type | Required | Description |
+|---|---|---|---|
+| `space_id` | string | yes | Space id, as returned by the list tools |
+| `confirm` | boolean | no | Leave false first: you get a preview (link, who can open it, files). Set true only after the user explicitly agreed to that preview. |
+
+## list_galleries
+
+**List Galleries** · scope `read` · read-only yes · destructive no · idempotent yes · open world no · structured output
+
+Lists the user's Galleries and Blogs, the shareable pages of their files and posts.
+
+Lists the user’s Galleries and Blogs (shareable pages of library files and posts), most recently changed first, with status, visibility, file count and the link of each published one.
+
+When to use: to find a Gallery id before publish_gallery, or to see which Galleries are live and their links. Same as list_spaces (its old name). Not the Space board in the app, which is where posts are planned.
+
+Example: list_galleries { "status": "draft" } → { count, spaces: [{ id, title, status, type: "gallery", visibility, items_count, url, updated_at }] }
+
+url is set only for a published Gallery (and only once the account has a username). visibility "link" (the default) means anyone with the link can open it once published; "public" is also listed on the profile; "private" opens for nobody but the user. type is gallery or blog.
+
+Errors → next step: plan_required → details.feature spaces — tell the user Galleries are not available on their plan, do not retry; upstream_unavailable → wait a minute and call again; forbidden (403) → this seat or connection may not do this (e.g. a viewer, or a permission the connection was not given): the workspace owner or an editor can, or the user does it in creatif.space; do not retry; not_found (404) → the id is not in this workspace: take a fresh id from the matching list tool and call again.
+
+| Input | Type | Required | Description |
+|---|---|---|---|
+| `status` | "draft" \| "published" \| "archived" | no | Only Spaces in this state (default: drafts and published, not archived) |
+| `search` | string | no | Match on the Space title |
+| `limit` | integer | no | At most this many Spaces per page (1–100, default 50) |
+| `cursor` | string | no | next_cursor from the previous page of this same list (same filters); omit for the first page |
+
+## publish_gallery
+
+**Publish a Gallery** · scope `publish` · read-only no · destructive yes · idempotent yes · open world yes
+
+Opens a draft Gallery to anyone with its link, after the user agrees to who can see it.
+
+Publishes a draft Gallery so anyone with its link can open it, after the user agrees to a preview of the link, who can open it and the files. Same as publish_space (its old name).
+
+When to use: only when the user wants the Gallery live now; list_galleries finds ids. Two steps: call with confirm false (default) to get the preview; show it to the user, and only after they explicitly agree call again with confirm: true.
+
+Example: publish_gallery { "space_id": "01JS…" } → preview; then publish_gallery { "space_id": "01JS…", "confirm": true } → { space: { status: "published", url }, note }
+
+The confirm publishes exactly what that preview showed (valid 10 minutes). Unpublishing is done in creatif.space.
+
+Errors → next step: preview_stale → nothing was published; show the user the new preview in details.preview and confirm again only if they agree; plan_required → details.feature spaces — pass the message to the user as it is, do not retry; not_found → find the id with list_galleries; upstream_unavailable → check list_galleries before calling again — it may be live; forbidden (403) → this seat or connection may not do this (e.g. a viewer, or a permission the connection was not given): the workspace owner or an editor can, or the user does it in creatif.space; do not retry.
 
 | Input | Type | Required | Description |
 |---|---|---|---|
@@ -1517,3 +1566,66 @@ Errors → next step: invalid_input → the channel is not a Pinterest channel: 
 | `channel_id` | string | yes | Pinterest channel id, as returned by list_channels |
 | `limit` | integer | no | At most this many boards per page (1–100, default 50) |
 | `cursor` | string | no | next_cursor from the previous page of this same list (same filters); omit for the first page |
+
+## get_share_plan_link
+
+**Get a Share plan link** · scope `read` · read-only yes · destructive no · idempotent yes · open world no
+
+Gives the user the one fixed link where their client sees and approves the plan of a client or a channel.
+
+Gives the one fixed Share plan link of a client (all its channels) or of one channel: creatif.space/{username}/{slug}. The client sees every scheduled post there (never drafts) and approves when "Ask for approval" is on.
+
+When to use: when the user wants to share their plan with a client or asks for "the client link". Pass client_id (from list_clients) or channel_id (from list_channels), not both. The same link is returned every time; it is made on first use.
+
+Example: get_share_plan_link { "client_id": "01JK…" } → { url: "https://creatif.space/rizal/kopi-senja", ask_for_approval: true, answer_hours: 24, approver_email, counts }
+
+Only the approver (the client’s approver email) can open it, after signing in; give the user the url to send. A post not approved answer_hours before its time does not go out. The address, the switch and answer_hours are changed in creatif.space → Share plan.
+
+Errors → next step: invalid_input → pass exactly one of client_id or channel_id; not_found → take the id from list_clients or list_channels; upstream_unavailable → wait a minute and call again; plan_required (402) → a plan limit, or a feature this account's plan does not include (on some plans: posts scheduled at most 7 days ahead, at most 10 queued posts, approval links for one client); tell the user it is not available on their plan, and do not retry; forbidden (403) → this seat or connection may not do this (e.g. a viewer, or a permission the connection was not given): the workspace owner or an editor can, or the user does it in creatif.space; do not retry.
+
+| Input | Type | Required | Description |
+|---|---|---|---|
+| `client_id` | string | no | Share plan for this client and all its channels (id from list_clients) |
+| `channel_id` | string | no | Share plan for this one channel (id from list_channels) |
+
+## list_saved_captions
+
+**List saved captions** · scope `read` · read-only yes · destructive no · idempotent yes · open world no
+
+Lists the user's Saved captions, reusable caption text to start a post from.
+
+Lists the user’s Saved captions: reusable caption text with a name, for every client or one client.
+
+When to use: before draft_post or update_post when the user asks for "our usual caption", an opening line or a call to action they saved.
+
+Example: list_saved_captions { "client_id": "01JK…" } → { count, total, next_cursor: null, captions: [{ id, name: "CTA", text: "Link in bio", client_id: null }] }
+
+Read-only. client_id narrows to that client’s captions plus the ones for every client. Saved captions are edited in creatif.space → Post settings → Saved captions.
+
+Errors → next step: upstream_unavailable → wait a minute and call again; plan_required (402) → a plan limit, or a feature this account's plan does not include (on some plans: posts scheduled at most 7 days ahead, at most 10 queued posts, approval links for one client); tell the user it is not available on their plan, and do not retry; forbidden (403) → this seat or connection may not do this (e.g. a viewer, or a permission the connection was not given): the workspace owner or an editor can, or the user does it in creatif.space; do not retry; not_found (404) → the id is not in this workspace: take a fresh id from the matching list tool and call again.
+
+| Input | Type | Required | Description |
+|---|---|---|---|
+| `client_id` | string | no | Only this client’s captions and the ones for every client (id from list_clients) |
+| `limit` | integer | no | At most this many saved captions per page (1–100, default 50) |
+| `cursor` | string | no | next_cursor from the previous page of this same list (same filters); omit for the first page |
+
+## get_post_versions
+
+**Get a post’s version history** · scope `read` · read-only yes · destructive no · idempotent yes · open world no
+
+Shows what a client was shown each time a post went to them, and edits kept after approval.
+
+Shows a post’s version history: each version the client was shown (sent for approval, sent again after changes) and each edit kept approved, newest first.
+
+When to use: when the user or their client asks what changed in a post, or before answering "did the client see this caption?".
+
+Example: get_post_versions { "post_id": "01JP…" } → { count, versions: [{ version: 2, kind: "resent", label: "Sent again", caption, by, created_at }] }
+
+Read-only. A post never sent for approval has no versions. captions_by_channel holds a channel’s own caption where it differs.
+
+Errors → next step: not_found → take the post id from list_posts; upstream_unavailable → wait a minute and call again; plan_required (402) → a plan limit, or a feature this account's plan does not include (on some plans: posts scheduled at most 7 days ahead, at most 10 queued posts, approval links for one client); tell the user it is not available on their plan, and do not retry; forbidden (403) → this seat or connection may not do this (e.g. a viewer, or a permission the connection was not given): the workspace owner or an editor can, or the user does it in creatif.space; do not retry.
+
+| Input | Type | Required | Description |
+|---|---|---|---|
+| `post_id` | string | yes | Post id, as returned by the list tools |

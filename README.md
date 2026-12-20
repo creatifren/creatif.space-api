@@ -59,6 +59,11 @@ in [mcp/README.md](mcp/README.md).
 | Spaces | `list_spaces` | The user's Spaces and their status | Pro / Max |
 | Spaces | `create_space_from_files` | New draft Space from library files | Pro / Max |
 | Spaces | `publish_space` | Publish a draft Space after a preview | Pro / Max |
+| Galleries | `list_galleries` | New name of `list_spaces` | Pro / Max |
+| Galleries | `publish_gallery` | New name of `publish_space` | Pro / Max |
+| Approvals | `get_share_plan_link` | The one fixed Share plan link of a client or a channel | All |
+| Clients | `list_saved_captions` | List Saved captions per client | All |
+| Posts | `get_post_versions` | A post's version history (what the client was shown) | All |
 | Credits | `get_account_summary` | Onboarding in one call: plan, limits left, Credits, channels, storage | All |
 | Credits | `get_onboarding` | The Get started checklist (connect, draft, send, publish) and the one next step to suggest | All |
 | Posts | `list_pinterest_boards` | A Pinterest channel's boards, so a Pin names its board (`pinterest_board_id` on `draft_post` / `update_post`) | All |
