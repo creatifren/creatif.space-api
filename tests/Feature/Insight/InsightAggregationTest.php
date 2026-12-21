@@ -200,7 +200,7 @@ it('the warm-up keeps a complete answer even with a short request budget (QA-10)
     }
 });
 
-it('answers an expired complete report at once and refreshes it in the queue, but not after new numbers (QA-10)', function () {
+it('answers an expired complete report at once and refreshes it in the queue; after new numbers only while under 6 h old (QA-10, QA-14)', function () {
     $accounts = collect(array_values($this->accounts));
     $period = InsightPeriod::month(InsightFixture::MONTH);
     $first = app(InsightCollector::class)->collectCached($this->owner, $accounts, $period);
@@ -213,7 +213,12 @@ it('answers an expired complete report at once and refreshes it in the queue, bu
         expect($again)->toBe($first);
         \Illuminate\Support\Facades\Queue::assertPushed(\App\Jobs\WarmInsightCache::class);
 
-        // New numbers landed: the old answer is not served.
+        // QA-14: new numbers landed, the answer is under 6 h old: still served, refreshed behind it.
+        \App\Support\Insight\InsightCache::bump($this->owner->id);
+        expect(app(InsightCollector::class)->collectCached($this->owner, $accounts, $period))->toBe($first);
+
+        // Older than 6 h and new numbers: not served.
+        $this->travel(\App\Support\Insight\InsightCache::STALE_ANY_VERSION_HOURS)->hours();
         \App\Support\Insight\InsightCache::bump($this->owner->id);
         $fresh = app(InsightCollector::class)->collectCached($this->owner, $accounts, $period);
         expect(collect($fresh['footnotes'])->pluck('key'))->toContain('not_read_in_time');
