@@ -330,10 +330,16 @@ final class MediaVariants
         $disk = Storage::disk($file->disk);
 
         if ($disk instanceof AwsS3V3Adapter) {
-            /** @var S3Client $client */
-            $client = $disk->getClient();
             $config = $disk->getConfig();
             $prefix = trim((string) ($config['root'] ?? ''), '/');
+            // QA-14: the SDK presign was most of a long post list's time.
+            // FastPresign signs the same request (FastPresignTest).
+            $fast = FastPresign::forDisk($disk, $key, $start->getTimestamp(), $expires->getTimestamp() - $start->getTimestamp());
+            if ($fast !== null) {
+                return $fast;
+            }
+            /** @var S3Client $client */
+            $client = $disk->getClient();
             $command = $client->getCommand('GetObject', [
                 'Bucket' => $config['bucket'],
                 'Key' => ($prefix === '' ? '' : $prefix.'/').$key,

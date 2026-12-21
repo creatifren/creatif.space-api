@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Models\Concerns\HasSampleFlag;
 use App\Models\Contracts\WorkspaceOwned;
+use App\Support\Media\FastPresign;
 use App\Support\Media\FileSignature;
 use Carbon\CarbonImmutable;
 use Database\Factories\FileFactory;
@@ -170,10 +171,12 @@ class File extends Model implements WorkspaceOwned
      */
     public function url(): string
     {
-        return Storage::disk($this->disk)->temporaryUrl(
-            $this->path,
-            now()->addHours(self::URL_TTL_HOURS),
-        );
+        $disk = Storage::disk($this->disk);
+        // QA-14: same signed GET as the SDK, without its overhead.
+        $now = now()->getTimestamp();
+
+        return FastPresign::forDisk($disk, $this->path, $now, self::URL_TTL_HOURS * 3600)
+            ?? $disk->temporaryUrl($this->path, now()->addHours(self::URL_TTL_HOURS));
     }
 
     /**
