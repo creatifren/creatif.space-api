@@ -67,7 +67,13 @@ final class InsightCache
         // minutes ran out while no new numbers landed (same version) is
         // answered at once; a queued read brings it up to date behind it.
         $stale = Cache::get(self::staleKey($owner, $accounts, $period));
-        if ($warm !== null && is_array($stale) && ($stale['v'] ?? null) === $version && is_array($stale['value'] ?? null)) {
+        // QA-12/14 (21 Dec 2026): on a busy account new numbers land all the
+        // time (each bumps the version), so the same-version rule left no
+        // fallback and every load waited ~16 s. A complete answer up to
+        // STALE_ANY_VERSION_HOURS old is shown too while the warm-up runs.
+        $fresh = is_array($stale) && (($stale['v'] ?? null) === $version
+            || (is_int($stale['at'] ?? null) && now()->getTimestamp() - $stale['at'] < self::STALE_ANY_VERSION_HOURS * 3600));
+        if ($warm !== null && $fresh && is_array($stale['value'] ?? null)) {
             $warm();
 
             return $stale['value'];
@@ -106,6 +112,9 @@ final class InsightCache
     /** Complete answers are kept this long as the fallback while a fresh one is read. */
     public const STALE_HOURS = 24;
 
+    /** A fallback this young is shown even when new numbers landed since (warm-up brings them). */
+    public const STALE_ANY_VERSION_HOURS = 6;
+
     /**
      * @param  Collection<int, SocialAccount>  $accounts
      * @param  Closure(): array<string, mixed>  $compute
@@ -129,7 +138,7 @@ final class InsightCache
             $value = $compute();
             if ($keep === null || $keep($value)) {
                 Cache::put($key, $value, now()->addMinutes(self::TTL_MINUTES));
-                Cache::put($staleKey, ['v' => $version, 'value' => $value], now()->addHours(self::STALE_HOURS));
+                Cache::put($staleKey, ['v' => $version, 'at' => now()->getTimestamp(), 'value' => $value], now()->addHours(self::STALE_HOURS));
             } else {
                 $partial = true;
                 Cache::put($key.':shared', $value, now()->addSeconds(self::PARTIAL_SHARE_SECONDS));

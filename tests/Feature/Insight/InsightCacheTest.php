@@ -156,3 +156,29 @@ it('drops the comparison, rather than half-count it, when a busy feed outruns th
         ->and($channel['current']['posts'])->toBe(1000)
         ->and($data['footnotes'])->toContain(['key' => 'feed_truncated', 'params' => ['network' => $channel['network'], 'count' => '1000']]);
 });
+
+// QA-12/14 (21 Dec 2026): new numbers land all the time on a busy account;
+// a complete answer under 6 hours old is shown at once while the queue
+// reads the new one, instead of every load walking every feed (~16 s live).
+it('answers from a recent complete answer after new numbers, and refreshes behind it', function () {
+    $owner = bigWorkspace($this, 2, 30);
+    $account = SocialAccount::query()->where('user_id', $owner->id)->first();
+    $url = '/api/v1/insight/summary?from=2026-10-06&to=2026-11-04';
+
+    $first = $this->actingAs($owner)->getJson($url)->assertOk()->json('data');
+    $this->travel(30)->minutes();
+    FollowerSnapshot::record($account, 999);
+
+    Illuminate\Support\Facades\Queue::fake();
+    $calls = $this->feedCalls;
+    $again = $this->actingAs($owner)->getJson($url)->assertOk()->json('data');
+    expect($this->feedCalls)->toBe($calls)
+        ->and($again['totals'] ?? null)->toBe($first['totals'] ?? null);
+    Illuminate\Support\Facades\Queue::assertPushed(App\Jobs\WarmInsightCache::class);
+
+    // Past 6 hours with new numbers: read again.
+    $this->travel(7)->hours();
+    FollowerSnapshot::record($account, 1001);
+    $this->actingAs($owner)->getJson($url)->assertOk();
+    expect($this->feedCalls)->toBeGreaterThan($calls);
+});
