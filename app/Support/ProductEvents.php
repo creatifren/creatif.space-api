@@ -497,7 +497,7 @@ final class ProductEvents
         ]);
     }
 
-    /** @param  'creem'|'google'  $provider */
+    /** @param  'creem'|'google'|'apple'  $provider */
     public static function subscriptionStarted(User $user, PlanKey|string $plan, string $period, int $amountCents, string $provider = 'creem'): void
     {
         self::capture($user, 'subscription_started', [

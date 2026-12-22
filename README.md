@@ -128,6 +128,13 @@ for the rules and an example conversation.
 - **Google Play Billing:** the app launches Play Billing with `obfuscatedAccountId` = the user's `id` (ULID from `/api/v1/me`), then sends `POST /api/v1/billing/google/verify` (Sanctum, 20/min) `{"purchase_token": "…", "product_id": "pro_monthly"}`. Answers `200 {"plan", "period", "status", "current_period_end", "provider": "google"}`, `202 pending` (payment not cleared, nothing granted), `422 unknown_product | invalid_token`, `403 account_mismatch`, `409 active_web_subscription` (a Creem plan runs: the purchase is not acknowledged, so Google refunds it), or `503 google_unavailable`. Same token again = same row (idempotent). While a Play plan runs, Creem checkout/cancel/portal answer `409 active_play_subscription`. `/api/v1/me` has `billing_provider` and `/api/v1/me/subscription` has `provider` + `manage_url` (`creem` = manage at creatif.space, `google` = "Manage subscription on Google Play").
   - **Play product ids** (Play Console → Subscriptions; overridable by env): `pro_monthly` → Pro monthly, `pro_yearly` → Pro yearly, `max_monthly` → Max monthly, `max_yearly` → Max yearly.
   - **RTDN:** Play Console → Monetization setup → Real-time developer notifications → a Pub/Sub topic with a **push** subscription to `https://<api>/api/v1/webhooks/google-play`, authentication on (service account + audience). Every notification re-reads `purchases.subscriptionsv2` and applies the same mapping; `REVOKED`/voided purchases end the plan at once.
+
+## iPhone app: In-App Purchase
+
+- The app buys with StoreKit 2 (`appAccountToken` = the user's ULID written as a UUID), then sends the signed transaction: `POST /api/v1/billing/apple/verify` (plans) or `/billing/apple/credits` (top-ups) with `{"signed_transaction": "<JWS>"}`. Answers like the Google Play endpoints; errors are `422 invalid_transaction | unknown_product` and `403 account_mismatch`. The app finishes a transaction only after a 200.
+- Product ids: `space.creatif.app.` + the Google Play id (`pro_monthly`, …, `credits_250000`), in `config/services.php` › `app_store`.
+- App Store Connect → App Information → App Store Server Notifications: Version 2, production **and** sandbox URL `https://<api>/api/v1/webhooks/app-store`. No key or secret is needed: Apple signs every message, checked against its root certificate.
+- Sandbox purchases count (App Review and TestFlight use them) and are left out of sales events.
   - **Env:**
 
     | Variable | Meaning |

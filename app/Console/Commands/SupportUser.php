@@ -128,6 +128,7 @@ class SupportUser extends Command
     {
         return match ($provider) {
             'google' => 'android (Google Play billing)',
+            'apple' => 'iPhone (App Store billing)',
             'creem' => 'web (Creem billing)',
             null => 'none (no paid plan)',
             default => $provider,

@@ -22,13 +22,19 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property string|null $creem_subscription_id
  * @property string|null $plan_source
  * @property string|null $creem_customer_id
- * @property string $provider creem | google
+ * @property string $provider creem | google | apple
  * @property string|null $google_purchase_token
  * @property string|null $google_purchase_token_hash
  * @property string|null $google_product_id
  * @property string|null $google_order_id
  * @property string|null $google_linked_purchase_token_hash
  * @property bool $google_auto_renewing
+ * @property string|null $apple_original_transaction_id
+ * @property string|null $apple_transaction_id
+ * @property string|null $apple_product_id
+ * @property string|null $apple_environment Production | Sandbox
+ * @property bool $apple_auto_renewing
+ * @property int|null $apple_signed_ms
  * @property BillingPeriod $billing_period
  * @property SubscriptionStatus $status
  * @property int $seats
@@ -53,6 +59,8 @@ class Subscription extends Model
 
     public const PROVIDER_GOOGLE = 'google';
 
+    public const PROVIDER_APPLE = 'apple';
+
     /** plan_source of a plan given by staff (reviewer:setup): never billed, no provider subscription. */
     public const SOURCE_STAFF_COMP = 'staff_comp';
 
@@ -76,6 +84,12 @@ class Subscription extends Model
         'google_order_id',
         'google_linked_purchase_token_hash',
         'google_auto_renewing',
+        'apple_original_transaction_id',
+        'apple_transaction_id',
+        'apple_product_id',
+        'apple_environment',
+        'apple_auto_renewing',
+        'apple_signed_ms',
         'billing_period',
         'status',
         'seats',
@@ -97,6 +111,8 @@ class Subscription extends Model
             'status' => SubscriptionStatus::class,
             'seats' => 'integer',
             'google_auto_renewing' => 'boolean',
+            'apple_auto_renewing' => 'boolean',
+            'apple_signed_ms' => 'integer',
             'seats_pending' => 'integer',
             'seats_at_renewal' => 'integer',
             'current_period_start' => 'datetime',
@@ -193,6 +209,11 @@ class Subscription extends Model
         return $this->provider === self::PROVIDER_GOOGLE;
     }
 
+    public function isApple(): bool
+    {
+        return $this->provider === self::PROVIDER_APPLE;
+    }
+
     public function isTrialing(): bool
     {
         return $this->status === SubscriptionStatus::Trialing;
@@ -214,9 +235,13 @@ class Subscription extends Model
                 || ($this->status === SubscriptionStatus::Cancelled && $this->isEntitled()));
     }
 
-    /** Where a Play subscriber manages (and cancels) it; null when not Play. */
-    public function playManageUrl(): ?string
+    /** Where an app store's subscriber manages (and cancels) it; null for the web's (Creem). */
+    public function storeManageUrl(): ?string
     {
+        if ($this->isApple()) {
+            return 'https://apps.apple.com/account/subscriptions';
+        }
+
         return $this->isGoogle()
             ? 'https://play.google.com/store/account/subscriptions?'.http_build_query([
                 'sku' => $this->google_product_id,

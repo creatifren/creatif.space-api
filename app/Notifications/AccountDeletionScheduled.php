@@ -13,6 +13,7 @@ class AccountDeletionScheduled extends Notification implements ShouldQueue
 {
     use Queueable;
 
+    /** $playManageUrl: the store's page of a plan bought in an app (Google Play or the App Store). */
     public function __construct(public CarbonImmutable $purgeAt, public ?string $playManageUrl = null) {}
 
     /**
@@ -35,8 +36,9 @@ class AccountDeletionScheduled extends Notification implements ShouldQueue
             ->line('Changed your mind? Sign in before that date and choose "Keep my account" (Settings → Account). Your account comes back as it is now.');
 
         if ($this->playManageUrl !== null) {
-            $mail->line('Your plan is billed through Google Play. To stop it renewing, cancel it in Google Play:')
-                ->action('Manage in Google Play', $this->playManageUrl);
+            $store = str_starts_with($this->playManageUrl, 'https://apps.apple.com/') ? 'the App Store' : 'Google Play';
+            $mail->line("Your plan is billed through {$store}. To stop it renewing, cancel it in {$store}:")
+                ->action("Manage in {$store}", $this->playManageUrl);
         } else {
             $mail->action('Keep my account', rtrim((string) config('app.frontend_url'), '/').'/settings?section=account');
         }

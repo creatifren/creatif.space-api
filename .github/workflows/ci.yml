@@ -38,6 +38,7 @@ jobs:
       php: ${{ steps.filter.outputs.php }}
       mcp: ${{ steps.filter.outputs.mcp }}
       full: ${{ steps.filter.outputs.full }}
+      migrations: ${{ steps.filter.outputs.migrations }}
     steps:
       - name: Filter
         id: filter
@@ -66,6 +67,8 @@ jobs:
           php=$(printf '%s\n' "$files" | grep -Ev '^(mcp/|docs/)|\.md$|^\.github/workflows/mcp-registry\.yml$' || true)
           # PHP tests read mcp/src (McpRouteAllowlistTest: every route a tool calls is allowlisted).
           mcpsrc=$(printf '%s\n' "$files" | grep -E '^mcp/src/' || true)
+          # A migration also runs on MySQL before it is merged: main deploys itself.
+          if printf '%s\n' "$files" | grep -qE '^database/migrations/'; then echo "migrations=true" >> "$GITHUB_OUTPUT"; fi
           if [ -n "$php$ci$mcpsrc" ]; then echo "php=true"; else echo "php=false"; fi >> "$GITHUB_OUTPUT"
           if [ -n "$mcp$ci" ]; then echo "mcp=true"; else echo "mcp=false"; fi >> "$GITHUB_OUTPUT"
 
@@ -126,11 +129,11 @@ jobs:
       - name: Pest
         run: php -d memory_limit=2G vendor/bin/pest
 
-  # Main and the merge queue only.
+  # Main, the merge queue, and pull requests with a migration.
   mysql:
     name: Tests (PHP 8.5, MySQL 8)
     needs: changes
-    if: needs.changes.outputs.php == 'true' && needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.php == 'true' && (needs.changes.outputs.full == 'true' || needs.changes.outputs.migrations == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
