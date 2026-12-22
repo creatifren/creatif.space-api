@@ -132,7 +132,7 @@ class GoogleIdToken
     {
         $extra = array_map('trim', explode(',', (string) config('services.google.native_extra_audiences', '')));
 
-        return array_values(array_filter([(string) config('services.google.client_id'), ...$extra], fn ($a) => $a !== ''));
+        return array_values(array_filter([(string) config('services.google.client_id'), (string) config('services.google.ios_client_id'), ...$extra], fn ($a) => $a !== ''));
     }
 
     /** @return array<string, mixed> */

@@ -141,6 +141,13 @@ describe('a valid token', function () {
         gnPost(gnToken(['aud' => 'extra.apps.googleusercontent.com']))->assertOk();
     });
 
+    it("accepts the iPhone app's own client id, and records the platform", function () {
+        config(['services.google.ios_client_id' => 'ios.apps.googleusercontent.com']);
+
+        $this->postJson('/auth/google/native', ['id_token' => gnToken(['aud' => 'ios.apps.googleusercontent.com'])], ['X-Creatif-Platform' => 'ios_app'])->assertOk();
+        expect($this->analytics->captured('user_signed_up')[0]['properties'])->toMatchArray(['method' => 'google', 'platform' => 'ios_app']);
+    });
+
     it('fetches the key set once and serves later logins from cache', function () {
         gnPost(gnToken())->assertOk();
         auth()->logout();

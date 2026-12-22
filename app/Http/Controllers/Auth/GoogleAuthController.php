@@ -132,8 +132,8 @@ class GoogleAuthController extends Controller
 
     /**
      * Native Google Sign-In for the phone apps (Capacitor shells). The
-     * iPhone app's tokens carry its own iOS client id as `aud`: list it in
-     * GOOGLE_NATIVE_EXTRA_AUDIENCES.
+     * iPhone app's tokens carry its own iOS client id as `aud`
+     * (services.google.ios_client_id).
      *
      * Google refuses OAuth inside a WebView, so the shell signs in with
      * Android Credential Manager (serverClientId = our WEB client id,
