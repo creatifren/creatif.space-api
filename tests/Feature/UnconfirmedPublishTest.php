@@ -105,7 +105,7 @@ it('fails a "now" post the relay never confirmed after 5 minutes: cancelled at t
     $target = $post->targets()->sole();
     expect($target->status->value)->toBe('failed')
         ->and($target->fail_code)->toBe('not_confirmed')
-        ->and($target->fail_reason)->toStartWith('Bluesky did not confirm the post within 5 minutes')
+        ->and($target->fail_reason)->toStartWith('Bluesky did not confirm the post within 5 minutes, so it may be live already')
         ->and($post->fresh()->status->value)->toBe('failed')
         ->and(Credits::total($user))->toBe($before);
     Http::assertSent(fn (HttpRequest $r) => $r->method() === 'DELETE' && str_ends_with($r->url(), '/posts/VCioF'));
@@ -129,6 +129,49 @@ it('waits 5 minutes, and takes a late result instead of failing it', function ()
         ->and($late->fresh()->status->value)->toBe('published');
     Http::assertNotSent(fn (HttpRequest $r) => $r->method() === 'DELETE');
     Notification::assertNotSentTo($user, SocialPostFailed::class);
+});
+
+it('tells the owner to look first, not to send it again', function () {
+    $user = ucUser();
+    $post = ucSentPost($user, [ucAccount($user, 'instagram')], 6);
+    ucFakeOutstand(['IcKjX' => 'pending']);
+    ucRun();
+
+    $mail = (new SocialPostFailed($post->fresh()))->toMail($user);
+    $push = (new SocialPostFailed($post->fresh()))->toPush($user);
+    expect($mail->subject)->toStartWith('Check this post')
+        ->and(implode(' ', $mail->introLines))->toContain('may be live already')->not->toContain('couldn’t be published')
+        ->and($push['title'])->toBe('Check a post')
+        ->and($push['body'])->not->toContain('tap to retry');
+});
+
+it('"It’s live": the owner marks an unconfirmed post published, once, with the Credits still returned', function () {
+    $user = ucUser();
+    $before = Credits::total($user);
+    $post = ucSentPost($user, [ucAccount($user, 'instagram')], 6);
+    ucFakeOutstand(['IcKjX' => 'pending']);
+    ucRun();
+
+    $this->actingAs(User::factory()->create())->postJson("/api/v1/social-posts/{$post->ulid}/mark-live")->assertNotFound();
+    $this->actingAs($user)->postJson("/api/v1/social-posts/{$post->ulid}/mark-live")
+        ->assertOk()->assertJsonPath('marked_live', 1)->assertJsonPath('data.status', 'published');
+
+    expect($post->fresh()->status->value)->toBe('published')
+        ->and($post->fresh()->fail_reason)->toBeNull()
+        ->and($post->targets()->sole()->fail_code)->toBeNull()
+        ->and(Credits::total($user))->toBe($before);
+    $this->postJson("/api/v1/social-posts/{$post->ulid}/mark-live")->assertStatus(409);
+    $this->postJson("/api/v1/social-posts/{$post->ulid}/retry")->assertStatus(409);
+});
+
+it('"It’s live" does not overrule a network’s own refusal', function () {
+    $user = ucUser();
+    $post = ucSentPost($user, [ucAccount($user)], 6);
+    $post->targets()->update(['status' => 'failed', 'fail_code' => 'media_spec']);
+    $post->update(['status' => 'failed']);
+
+    $this->actingAs($user)->postJson("/api/v1/social-posts/{$post->ulid}/mark-live")->assertStatus(409);
+    expect($post->fresh()->status->value)->toBe('failed');
 });
 
 it('marks nothing when the relay will not cancel: tried again next run', function () {

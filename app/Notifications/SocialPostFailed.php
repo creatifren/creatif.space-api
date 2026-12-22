@@ -33,8 +33,16 @@ class SocialPostFailed extends Notification implements ShouldQueue
     {
         $networks = $this->post->targets()->with('account')->get()
             ->map(fn ($t) => $t->account?->platform)->filter()->unique()
-            ->map(fn ($p) => match ((string) $p) { 'linkedin' => 'LinkedIn', 'tiktok' => 'TikTok', 'youtube' => 'YouTube', 'x' => 'X', default => ucfirst((string) $p) })
+            ->map(fn ($p) => match ($p->value) { 'linkedin' => 'LinkedIn', 'tiktok' => 'TikTok', 'youtube' => 'YouTube', 'x' => 'X', default => ucfirst($p->value) })
             ->implode(', ');
+
+        if ($this->unconfirmed()) {
+            return [
+                'title' => 'Check a post',
+                'body' => ($networks !== '' ? $networks : 'The network').' didn’t confirm it. It may be live already — look before sending it again.',
+                'url' => '/post/'.$this->post->ulid,
+            ];
+        }
 
         return [
             'title' => 'A post didn’t publish',
@@ -46,6 +54,15 @@ class SocialPostFailed extends Notification implements ShouldQueue
     public function toMail(object $notifiable): MailMessage
     {
         $caption = $this->caption();
+
+        if ($this->unconfirmed()) {
+            return (new MailMessage)
+                ->subject('Check this post: '.$caption)
+                ->greeting('Hi '.$notifiable->name.',')
+                ->line('We sent your post “'.$caption.'”, but never got a confirmation that it published.')
+                ->line(self::reason($this->post->fail_reason))
+                ->action('Open the post', config('app.frontend_url').'/post/'.$this->post->ulid);
+        }
 
         return (new MailMessage)
             ->subject('Post didn’t publish: '.$caption)
@@ -72,6 +89,14 @@ class SocialPostFailed extends Notification implements ShouldQueue
 
     /** The publishing services behind the app — never named to a user. */
     public const VENDORS = '/out\s*stand|post\s*-?\s*for\s*-?\s*me|upload-?post|ayrshare/i';
+
+    /** Every failed destination is one nobody confirmed: it may well be live. */
+    private function unconfirmed(): bool
+    {
+        $codes = $this->post->targets()->where('status', 'failed')->pluck('fail_code');
+
+        return $codes->isNotEmpty() && $codes->every(fn (?string $c) => $c === 'not_confirmed');
+    }
 
     /** The caption on one line — it lands in a subject, which must not break. */
     private function caption(): string

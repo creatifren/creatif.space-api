@@ -72,7 +72,7 @@ export const listFailedPosts = defineTool({
       next_cursor,
       next_step: total === 0
         ? `Nothing failed in the last ${DAYS} days.`
-        : 'Tell the user which channels failed and why (reason). Fix what the reason names first (get_connect_link to reconnect, update_post to change the post); then, if the user wants, retry_post with the post_id: it previews the cost first and resends only the failed channels.',
+        : 'Tell the user which channels failed and why (reason). Fix what the reason names first (get_connect_link to reconnect, update_post to change the post); then, if the user wants, retry_post with the post_id: it previews the cost first and resends only the failed channels. A channel with failure_code not_confirmed may be live already: ask the user to look at the account first, and never retry it unless they say the post is not there (if it is there, they choose "It\'s live" on the post in creatif.space).',
     };
   },
 });
