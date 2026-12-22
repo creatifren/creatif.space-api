@@ -119,6 +119,7 @@ it('throttles every sign-in and OAuth endpoint', function (string $method, strin
     ['POST', 'auth/reset-password'],
     ['POST', 'auth/reviewer/login'],
     ['POST', 'auth/google/native'],
+    ['POST', 'auth/apple/native'],
     ['GET', 'auth/google/redirect'],
     ['POST', 'auth/logout'],
 ]);

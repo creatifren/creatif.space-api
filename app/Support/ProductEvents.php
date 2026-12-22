@@ -31,7 +31,7 @@ final class ProductEvents
     /** X-Creatif-Platform: where the app runs. Anything else is ignored. */
     public const PLATFORM_HEADER = 'X-Creatif-Platform';
 
-    public const PLATFORMS = ['web', 'android_app', 'android_twa'];
+    public const PLATFORMS = ['web', 'android_app', 'android_twa', 'ios_app'];
 
     /**
      * The activation milestones: each sent once per user, ever, the first

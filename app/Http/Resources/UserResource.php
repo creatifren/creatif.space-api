@@ -44,6 +44,7 @@ class UserResource extends JsonResource
             // Which ways in this account has — Settings shows them. Never the
             // values themselves: both columns stay $hidden.
             'has_google' => $this->google_id !== null,
+            'has_apple' => $this->apple_id !== null,
             'has_password' => $this->password !== null,
             // Where the current paid plan is managed: creem (web), google
             // (Play Store), or null on Free — the app shows "Manage

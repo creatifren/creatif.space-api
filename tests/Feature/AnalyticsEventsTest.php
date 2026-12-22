@@ -914,7 +914,8 @@ describe('plan, platform, aliases and internal accounts (CS_Product_3, 11 Nov)',
         'android TWA' => ['android_twa', 'android_twa'],
         'web, explicit' => ['web', 'web'],
         'no header' => [null, 'web'],
-        'unknown value' => ['ios_app', 'web'],
+        'iPhone app' => ['ios_app', 'ios_app'],
+        'unknown value' => ['smart_fridge', 'web'],
         'case and spaces' => [' Android_App ', 'android_app'],
     ]);
 

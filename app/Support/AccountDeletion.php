@@ -286,6 +286,7 @@ final class AccountDeletion
             'name' => 'Deleted user',
             'email' => $placeholder,
             'google_id' => null,
+            'apple_id' => null,
             'avatar_url' => null,
             'password' => Str::random(64),
             'remember_token' => null,
