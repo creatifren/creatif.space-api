@@ -42,7 +42,7 @@ function anToken(array $claims = [], string $kid = 'apple-1', ?array $key = null
         'iss' => 'https://appleid.apple.com',
         'aud' => 'space.creatif.app',
         'sub' => '001234.abc.0987',
-        'email' => 'x7k@privaterelay.appleid.com',
+        'email' => 'relay-x7k@example.com',
         'email_verified' => 'true',
         'iat' => $now,
         'exp' => $now + 600,
@@ -62,7 +62,7 @@ it('creates an account with the name the app sends, and signs it in', function (
     expect($user->apple_id)->toBe('001234.abc.0987')
         ->and($user->google_id)->toBeNull()
         ->and($user->name)->toBe('Rani Putri')
-        ->and($user->email)->toBe('x7k@privaterelay.appleid.com')
+        ->and($user->email)->toBe('relay-x7k@example.com')
         ->and($user->email_verified_at)->not->toBeNull();
     $this->assertAuthenticatedAs($user);
     expect($this->analytics->captured('user_signed_up')[0]['properties'])->toMatchArray(['method' => 'apple', 'platform' => 'ios_app']);
