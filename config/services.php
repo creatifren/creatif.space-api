@@ -40,6 +40,11 @@ return [
         'native_extra_audiences' => env('GOOGLE_NATIVE_EXTRA_AUDIENCES', ''),
     ],
 
+    // Sign in with Apple in the iPhone app: the `aud` of its ID tokens is the bundle id.
+    'apple' => [
+        'client_id' => env('APPLE_CLIENT_ID', 'space.creatif.app'),
+    ],
+
     // Google Play Billing for the Android app (package space.creatif.app).
     // The service account JSON is a FILE on the server, never committed and
     // never logged; the RTDN push is a Pub/Sub OIDC token checked against

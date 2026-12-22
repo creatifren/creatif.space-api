@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\V1\ProfileFontController;
 use App\Http\Controllers\Auth\ApproverLinkController;
 use App\Http\Controllers\Auth\EmailCodeAuthController;
+use App\Http\Controllers\Auth\AppleAuthController;
 use App\Http\Controllers\Auth\GoogleAuthController;
 use App\Http\Controllers\Auth\PasswordAuthController;
 use App\Http\Controllers\Auth\ReviewerLoginController;
@@ -35,6 +36,10 @@ Route::get('/auth/google/callback', [GoogleAuthController::class, 'callback'])->
 Route::post('/auth/google/native', [GoogleAuthController::class, 'native'])
     ->middleware('throttle:10,1')
     ->name('auth.google.native');
+// The iPhone app: Sign in with Apple, the same way.
+Route::post('/auth/apple/native', [AppleAuthController::class, 'native'])
+    ->middleware('throttle:10,1')
+    ->name('auth.apple.native');
 
 // An approver's one-time email sign-in link (POST /api/v1/a/{token}/email-link
 // sends it): signs in or creates that address and returns to the approval page.

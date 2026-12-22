@@ -131,7 +131,9 @@ class GoogleAuthController extends Controller
     }
 
     /**
-     * Native Google Sign-In for the Android app (Capacitor shell).
+     * Native Google Sign-In for the phone apps (Capacitor shells). The
+     * iPhone app's tokens carry its own iOS client id as `aud`: list it in
+     * GOOGLE_NATIVE_EXTRA_AUDIENCES.
      *
      * Google refuses OAuth inside a WebView, so the shell signs in with
      * Android Credential Manager (serverClientId = our WEB client id,
@@ -178,7 +180,7 @@ class GoogleAuthController extends Controller
         }
 
         try {
-            $user = $resolve->handle($google, $request, platform: 'android_app');
+            $user = $resolve->handle($google, $request, platform: ProductEvents::platform() === 'ios_app' ? 'ios_app' : 'android_app');
         } catch (GoogleLoginRefused $e) {
             return response()->json([
                 'message' => $e->reason === 'suspended'

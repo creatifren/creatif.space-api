@@ -24,6 +24,7 @@ use Spatie\Permission\Traits\HasRoles;
  * @property string $name
  * @property string $email
  * @property string|null $google_id
+ * @property string|null $apple_id
  * @property string|null $avatar_url
  * @property array<string, string>|null $signup_attribution
  * @property string $locale
@@ -62,6 +63,7 @@ class User extends Authenticatable implements FilamentUser
         'name',
         'email',
         'google_id',
+        'apple_id',
         'avatar_url',
         'locale',
         'theme',
@@ -93,6 +95,7 @@ class User extends Authenticatable implements FilamentUser
      */
     protected $hidden = [
         'google_id',
+        'apple_id',
         'password',
         'remember_token',
         'signup_next_path',
