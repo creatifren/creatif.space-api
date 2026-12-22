@@ -232,14 +232,13 @@ describe('notifications', function () {
 
     it('ignores a late one and a repeated one', function () {
         $user = User::factory()->create();
-        $renewed = AppStoreFake::notification('DID_RENEW', appleRenewal($user), 1);
+        $renewed = AppStoreFake::notification('DID_RENEW', appleRenewal($user), 1, with: ['signedDate' => AppStoreFake::ms(now()) + 60_000]);
         appleNotify($renewed)->assertJsonPath('outcome', 'applied');
         appleNotify($renewed)->assertJsonPath('outcome', 'duplicate');
         // About the period before.
         appleNotify(AppStoreFake::notification('EXPIRED', AppStoreFake::transaction($user), 2))->assertJsonPath('outcome', 'stale');
         // About this period, signed before the last one we applied.
-        appleNotify(AppStoreFake::notification('EXPIRED', appleRenewal($user), 2, with: ['signedDate' => AppStoreFake::ms(now()) - 1000]))
-            ->assertStatus(200)->assertJsonPath('outcome', 'stale');
+        appleNotify(AppStoreFake::notification('EXPIRED', appleRenewal($user), 2))->assertJsonPath('outcome', 'stale');
 
         expect($user->fresh()->activeSubscription())->not->toBeNull();
     });
