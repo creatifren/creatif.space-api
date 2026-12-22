@@ -40,6 +40,9 @@ class SocialAccountController extends Controller
     /** How often loading Channels may re-sync with the provider, per user. */
     private const SELF_HEAL_MINUTES = 5;
 
+    /** The apps a connect can start in; anything else is the web. */
+    private const CLIENTS = ['android', 'ios'];
+
     /**
      * The user's connected social accounts (the Connections board).
      * Grouping by platform is the client's job.
@@ -109,8 +112,8 @@ class SocialAccountController extends Controller
             // Bluesky has no OAuth page: it signs in with a handle and an app password.
             'handle' => ['required_if:platform,bluesky', 'nullable', 'string', 'max:253'],
             'app_password' => ['required_if:platform,bluesky', 'nullable', 'string', 'max:64'],
-            // The Android app shell: the connect return then says so (shell=android).
-            'client' => ['nullable', Rule::in(['android'])],
+            // The app the connect starts in: its return then goes back to that app.
+            'client' => ['nullable', Rule::in(self::CLIENTS)],
         ]);
 
         $this->ensureRoom($request->user(), 'platform');
@@ -140,8 +143,12 @@ class SocialAccountController extends Controller
      */
     public function claim(Request $request, SocialProvider $provider): JsonResponse
     {
-        $validated = $request->validate(['account_id' => ['required', 'string', 'max:64']]);
+        $validated = $request->validate([
+            'account_id' => ['required', 'string', 'max:64'],
+            'client' => ['nullable', Rule::in(self::CLIENTS)],
+        ]);
         $user = $request->user();
+        $client = $validated['client'] ?? null;
 
         $remote = $provider->account($validated['account_id']);
         $platform = SocialPlatform::tryFrom((string) ($remote['platform'] ?? ''));
@@ -169,14 +176,14 @@ class SocialAccountController extends Controller
         $this->ensureRoom($user, 'account_id');
 
         if (! $provider->canReassign()) {
-            return response()->json(['data' => ['url' => $provider->authUrl($platform->value, $user->ulid)]]);
+            return response()->json(['data' => ['url' => $provider->authUrl($platform->value, $user->ulid, [], $client)]]);
         }
 
         $tag = self::CLAIM.Str::random(24);
         $provider->assignAccount($validated['account_id'], $tag);
 
         try {
-            $url = $provider->authUrl($platform->value, $tag);
+            $url = $provider->authUrl($platform->value, $tag, [], $client);
         } catch (Throwable $e) {
             $provider->assignAccount($validated['account_id'], $owner);
 

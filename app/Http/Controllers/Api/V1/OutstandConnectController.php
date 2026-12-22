@@ -32,6 +32,9 @@ class OutstandConnectController extends Controller
     /** Outstand keeps a pending session 30 minutes. */
     private const PENDING_MINUTES = 30;
 
+    /** Where the iPhone app's sign-in sheet hands back (creatif.space ios-shell, ConnectSessionPlugin.swift). */
+    private const IOS_RETURN = 'space.creatif.app://social/connect';
+
     /**
      * Every way back from a connect lands on the app's connect screen,
      * never on a JSON page or a 500. Alongside the older params the app
@@ -47,7 +50,7 @@ class OutstandConnectController extends Controller
         // spent, so answer as the first time did.
         $again = OutstandService::spent($state);
         if ($again !== null) {
-            return redirect($again);
+            return redirect()->away($again);
         }
 
         $sealed = OutstandService::sealed($state);
@@ -66,7 +69,7 @@ class OutstandConnectController extends Controller
         $client = $sealed['client'];
         $user = User::query()->where('ulid', $tenant)->first();
         if ($user === null) {
-            return redirect(self::forShell(self::failed($network, 'invalid_state'), $client));
+            return redirect()->away(self::forShell(self::failed($network, 'invalid_state'), $client));
         }
 
         try {
@@ -88,7 +91,7 @@ class OutstandConnectController extends Controller
         );
         OutstandService::spend($state, $target);
 
-        return redirect($target);
+        return redirect()->away($target);
     }
 
     /**
@@ -222,10 +225,18 @@ class OutstandConnectController extends Controller
      * The connect screen URL, marked `shell=android` when the connect started
      * in the Android app, so the frontend can hand back to the shell. A
      * state we cannot read (forged, expired) names no client: web as before.
+     *
+     * The iPhone app opens the consent in the system sign-in sheet
+     * (ASWebAuthenticationSession), which closes itself and hands the URL to
+     * the app only on the app's own scheme: same query, no web page between.
      */
     private static function forShell(string $target, ?string $client): string
     {
-        return $client === 'android' ? $target.(str_contains($target, '?') ? '&' : '?').'shell=android' : $target;
+        return match ($client) {
+            'android' => $target.(str_contains($target, '?') ? '&' : '?').'shell=android',
+            'ios' => self::IOS_RETURN.'?'.parse_url($target, PHP_URL_QUERY),
+            default => $target,
+        };
     }
 
     /**
