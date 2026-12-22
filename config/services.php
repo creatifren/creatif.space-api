@@ -38,6 +38,8 @@ return [
         // (the Android app passes it as serverClientId) or one of these
         // (comma-separated). Empty by default.
         'native_extra_audiences' => env('GOOGLE_NATIVE_EXTRA_AUDIENCES', ''),
+        // The iPhone app's own client id, always accepted. Public: it ships inside the app.
+        'ios_client_id' => env('GOOGLE_IOS_CLIENT_ID', '511555467084-hpec2bhehppgpe8fe6bovg4t7i1fbc3i.apps.googleusercontent.com'),
     ],
 
     // Sign in with Apple in the iPhone app: the `aud` of its ID tokens is the bundle id.
@@ -235,6 +237,14 @@ return [
      */
     'fcm' => [
         'credentials' => env('FCM_CREDENTIALS'),
+    ],
+
+    // Push to the iPhone app (Support\Apns). Any of the three empty = off.
+    'apns' => [
+        'key' => env('APNS_KEY'), // path to the .p8 file, or its text
+        'key_id' => env('APNS_KEY_ID'),
+        'team_id' => env('APPLE_TEAM_ID'),
+        'sandbox' => (bool) env('APNS_SANDBOX', false),
     ],
 
 ];

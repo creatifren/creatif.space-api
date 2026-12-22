@@ -6,8 +6,9 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * A phone the Android app registered for push (FCM). The token is the
- * phone's address at Firebase; FCM answering UNREGISTERED deletes it.
+ * A phone registered for push. `platform` android: the token is the phone's
+ * address at Firebase (Fcm); ios: at Apple (Apns). An answer that the phone
+ * is gone deletes it.
  *
  * @property int $id
  * @property int $user_id
