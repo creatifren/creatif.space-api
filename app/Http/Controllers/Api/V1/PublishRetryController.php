@@ -110,4 +110,16 @@ class PublishRetryController extends Controller
             ->additional(['retried' => $retried])
             ->response();
     }
+
+    /** POST /social-posts/{post}/mark-live — "It's live": the owner saw a not_confirmed post on the network. */
+    public function markLive(Request $request, SocialPost $socialPost, SocialPostRelay $relay): JsonResponse
+    {
+        Gate::allowIf(fn ($user) => $socialPost->user_id === $user->id);
+
+        $marked = $relay->markLive($socialPost);
+
+        return (new SocialPostResource($socialPost->fresh()->load('targets.account')))
+            ->additional(['marked_live' => $marked])
+            ->response();
+    }
 }

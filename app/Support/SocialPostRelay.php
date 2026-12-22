@@ -755,6 +755,46 @@ class SocialPostRelay
     }
 
     /**
+     * The owner looked, and a destination that was never confirmed is up on
+     * the network (live, 22 Dec: an Instagram story went out, the relay
+     * never said so, and we asked the owner to send it again). Only
+     * `not_confirmed` destinations: a network's own refusal is not theirs
+     * to overrule. The Credits stay returned. Same lock as retryFailed, so
+     * "It's live" and "Try again" cannot both win.
+     *
+     * @return int how many destinations were marked live
+     *
+     * @throws PostNotRetryable when none is waiting for this answer
+     */
+    public function markLive(SocialPost $post): int
+    {
+        self::refuseSample($post);
+
+        return Cache::lock("social-post:{$post->id}:retry", 60)->block(10, function () use ($post): int {
+            $targets = self::failedTargets($post->refresh())->where('fail_code', 'not_confirmed');
+            if ($targets->isEmpty()) {
+                throw PostNotRetryable::notFailed();
+            }
+
+            DB::transaction(function () use ($post, $targets): void {
+                foreach ($targets as $target) {
+                    $target->update([
+                        'status' => SocialPostTargetStatus::Published,
+                        'fail_reason' => null,
+                        'fail_code' => null,
+                        'provider_error' => null,
+                        'retry_at' => null,
+                    ]);
+                    PublishAttempt::record($target, 'published', 'owner');
+                }
+                $post->recomputeFromTargets();
+            });
+
+            return $targets->count();
+        });
+    }
+
+    /**
      * @return EloquentCollection<int, SocialPostTarget>
      */
     public static function failedTargets(SocialPost $post): EloquentCollection

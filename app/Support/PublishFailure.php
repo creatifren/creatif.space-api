@@ -188,7 +188,7 @@ final class PublishFailure
             'platform_unavailable' => "{$n} was unavailable. Try again in a few minutes.",
             'network_rejected' => "{$n} refused it without saying why. Try again, or contact support.",
             'demo_channel' => 'Demo channel: nothing is posted. This channel is sample data for the review; no network was contacted and no Credits were spent.',
-            'not_confirmed' => "{$n} did not confirm the post within ".FailUnconfirmed::AFTER_MINUTES.' minutes, so it was stopped and not charged. Check the account on '.$n.' (on Bluesky: that its app password is still valid), then send it again.',
+            'not_confirmed' => "{$n} did not confirm the post within ".FailUnconfirmed::AFTER_MINUTES." minutes, so it may be live already. You were not charged. Look at the account on {$n} first: if the post is there, choose \"It's live\". Send it again only if it isn't there.".($n === 'Bluesky' ? ' On Bluesky, also check that the app password is still valid.' : ''),
             default => "{$n} refused it. Try again, or contact support with the post link.",
         };
     }

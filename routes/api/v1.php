@@ -509,6 +509,10 @@ Route::middleware(['auth:sanctum,mcp', EnforceTokenScope::class, EnsureNotPendin
     Route::post('/social-posts/{socialPost}/retry', [PublishRetryController::class, 'store'])
         ->middleware(['throttle:30,1', IdempotencyKey::class, CapTokenSends::class])
         ->name('api.v1.social-posts.retry');
+    // "It's live": the owner found a not_confirmed post on the network.
+    Route::post('/social-posts/{socialPost}/mark-live', [PublishRetryController::class, 'markLive'])
+        ->middleware('throttle:30,1')
+        ->name('api.v1.social-posts.mark-live');
     Route::delete('/social-posts/{socialPost}/draft', [SocialPostController::class, 'discard'])
         ->name('api.v1.social-posts.discard');
     Route::post('/social-posts/{socialPost}/approve', [SocialApprovalController::class, 'approve'])
