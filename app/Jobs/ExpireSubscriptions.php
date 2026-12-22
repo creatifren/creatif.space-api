@@ -11,7 +11,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
 
-/** A missed-webhook safety net; Creem and Google Play, not our clock, own billing state. */
+/** A missed-webhook safety net; Creem, Google Play and the App Store, not our clock, own billing state. */
 class ExpireSubscriptions implements ShouldQueue
 {
     use Queueable;
@@ -53,13 +53,13 @@ class ExpireSubscriptions implements ShouldQueue
         $compEnded->update(['status' => SubscriptionStatus::Expired]);
         $compUsers->each(fn (User $u) => ProductEvents::planChanged($u));
 
-        // Google Play: notifications move these rows, so this is the net for
-        // one that never arrived. A cancelled Play plan ends with its period;
+        // Google Play and the App Store: notifications move these rows, so this is the net for
+        // one that never arrived. A cancelled one ends with its period;
         // any other ends once the period plus the grace window is over (a
-        // renewal would have moved current_period_end). Past-due Play rows
+        // renewal would have moved current_period_end). Past-due rows
         // close with the grace block above, like Creem's.
         $playEnded = Subscription::query()
-            ->where('provider', Subscription::PROVIDER_GOOGLE)
+            ->whereIn('provider', [Subscription::PROVIDER_GOOGLE, Subscription::PROVIDER_APPLE])
             ->whereNotNull('current_period_end')
             ->where(fn ($q) => $q
                 ->where(fn ($q) => $q->where('status', SubscriptionStatus::Cancelled)

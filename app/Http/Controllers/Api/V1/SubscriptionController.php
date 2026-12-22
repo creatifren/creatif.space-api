@@ -6,6 +6,7 @@ use App\Billing\PlanChangePreview;
 use App\Enums\InvoiceStatus;
 use App\Enums\PlanKey;
 use App\Enums\SubscriptionStatus;
+use App\Exceptions\AppStoreRefused;
 use App\Exceptions\GooglePlayRefused;
 use App\Exceptions\SubscriptionNotActive;
 use App\Http\Controllers\Controller;
@@ -61,7 +62,7 @@ class SubscriptionController extends Controller
                     // The flags the server gates on, so a screen locks the
                     // same features the API refuses (RF-049: custom_fonts).
                     'features' => (object) ($user->plan()->features ?? []),
-                    // creem | google | null (Free): where the plan is managed.
+                    // creem | google | apple | null (Free): where the plan is managed.
                     'provider' => $subscription?->provider,
                 ],
                 'subscription' => $subscription === null
@@ -111,10 +112,8 @@ class SubscriptionController extends Controller
             ->where('is_active', true)
             ->firstOrFail();
 
-        // One plan at a time: a Play subscription is changed in the Play Store.
-        if ($user->subscriptions()->where('provider', Subscription::PROVIDER_GOOGLE)->entitled()->exists()) {
-            throw GooglePlayRefused::activePlaySubscription();
-        }
+        self::refuseStorePlan($user->subscriptions()
+            ->whereIn('provider', [Subscription::PROVIDER_GOOGLE, Subscription::PROVIDER_APPLE])->entitled()->latest('id')->first());
 
         $current = $user->activeSubscription();
 
@@ -234,9 +233,8 @@ class SubscriptionController extends Controller
             ->where('is_active', true)
             ->firstOrFail();
 
-        if ($user->subscriptions()->where('provider', Subscription::PROVIDER_GOOGLE)->entitled()->exists()) {
-            throw GooglePlayRefused::activePlaySubscription();
-        }
+        self::refuseStorePlan($user->subscriptions()
+            ->whereIn('provider', [Subscription::PROVIDER_GOOGLE, Subscription::PROVIDER_APPLE])->entitled()->latest('id')->first());
 
         $current = $user->activeSubscription();
         if ($current === null || $current->status === SubscriptionStatus::Expired) {
@@ -247,6 +245,17 @@ class SubscriptionController extends Controller
         self::refuseUnchangeable($current, $plan, $validated['period']);
 
         return response()->json(['data' => PlanChangePreview::for($current->load(['plan', 'invoices']), $plan, $validated['period'], now()->toImmutable())]);
+    }
+
+    /** One plan at a time: one bought in an app is changed and cancelled in that app store. */
+    private static function refuseStorePlan(?Subscription $current): void
+    {
+        if ($current?->isApple()) {
+            throw AppStoreRefused::activeSubscription();
+        }
+        if ($current?->isGoogle()) {
+            throw GooglePlayRefused::activePlaySubscription();
+        }
     }
 
     /** The cases where a running plan cannot be changed online (checkout and its preview alike). */
@@ -357,9 +366,7 @@ class SubscriptionController extends Controller
                 'plan' => 'There’s no paid plan to cancel.',
             ]);
         }
-        if ($subscription->isGoogle()) {
-            throw GooglePlayRefused::activePlaySubscription();
-        }
+        self::refuseStorePlan($subscription);
 
         if ($subscription->creem_subscription_id !== null) {
             $creem->cancel($subscription);
@@ -388,9 +395,7 @@ class SubscriptionController extends Controller
         Workspace::ownerOnly($request->user());
         $subscription = $request->user()->activeSubscription();
 
-        if ($subscription?->isGoogle()) {
-            throw GooglePlayRefused::activePlaySubscription();
-        }
+        self::refuseStorePlan($subscription);
 
         if ($subscription === null || $subscription->creem_customer_id === null) {
             throw ValidationException::withMessages([

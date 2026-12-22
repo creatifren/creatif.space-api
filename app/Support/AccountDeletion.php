@@ -40,8 +40,8 @@ use Throwable;
  * Account deletion (Play Store requirement).
  *
  * request(): the account goes pending_deletion at once — every way in is
- * revoked, a Creem plan stops renewing (a Play plan is the person's to
- * cancel in Play: we hand back its manage URL), scheduled posts are
+ * revoked, a Creem plan stops renewing (an app store plan is the person's
+ * to cancel there: we hand back its manage URL), scheduled posts are
  * cancelled and paid back, approval and plan links stop answering, social
  * accounts are disconnected at the relay, team seats are released, and a
  * mail says when the purge happens. Sign-in still works; everything but
@@ -82,7 +82,7 @@ final class AccountDeletion
         }
 
         RevokeUserAccess::run($user);
-        $playUrl = self::stopBilling($user);
+        $storeUrl = self::stopBilling($user);
         self::cancelScheduledPosts($user);
         self::closeLinks($user);
         self::disconnectAccounts($user);
@@ -90,11 +90,11 @@ final class AccountDeletion
         Workspace::forget();
 
         $purgeAt = self::purgeAt($user);
-        $user->notify(new AccountDeletionScheduled($purgeAt, $playUrl));
+        $user->notify(new AccountDeletionScheduled($purgeAt, $storeUrl));
 
         Log::info('account.deletion_requested', ['user' => $user->ulid, 'purge_at' => $purgeAt->utc()->toIso8601String()]);
 
-        return ['purge_at' => $purgeAt->utc()->toIso8601String(), 'play_manage_url' => $playUrl];
+        return ['purge_at' => $purgeAt->utc()->toIso8601String(), 'play_manage_url' => $storeUrl];
     }
 
     public static function cancel(User $user): void
@@ -105,15 +105,15 @@ final class AccountDeletion
         Log::info('account.deletion_cancelled', ['user' => $user->ulid]);
     }
 
-    /** Creem stops renewing; Play is the person's to cancel — its URL comes back. */
+    /** Creem stops renewing; an app store plan is the person's to cancel — its URL comes back. */
     private static function stopBilling(User $user): ?string
     {
         $subscription = $user->activeSubscription();
         if ($subscription === null) {
             return null;
         }
-        if ($subscription->isGoogle()) {
-            return $subscription->playManageUrl();
+        if ($subscription->isGoogle() || $subscription->isApple()) {
+            return $subscription->storeManageUrl();
         }
 
         if ($subscription->creem_subscription_id !== null && $subscription->cancelled_at === null) {

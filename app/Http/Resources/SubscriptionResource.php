@@ -22,10 +22,10 @@ class SubscriptionResource extends JsonResource
                 'key' => $this->plan->key,
                 'name' => $this->plan->name,
             ],
-            // creem (web, managed at creatif.space) | google (Play Store)
+            // creem (web, managed at creatif.space) | google (Play Store) | apple (App Store)
             'provider' => $this->provider,
-            // Google Play's own subscription screen; null for Creem.
-            'manage_url' => $this->playManageUrl(),
+            // The store's own subscription screen; null for Creem.
+            'manage_url' => $this->storeManageUrl(),
             'billing_period' => $this->billing_period,
             // active | trialing | past_due | cancelled | expired
             'status' => $this->status,

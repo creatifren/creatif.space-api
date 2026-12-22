@@ -5,6 +5,8 @@ use App\Http\Controllers\Api\V1\AccountExportController;
 use App\Http\Controllers\Api\V1\AffiliateController;
 use App\Http\Controllers\Api\V1\AnalyticsController;
 use App\Http\Controllers\Api\V1\ApiKeyController;
+use App\Http\Controllers\Api\V1\AppStoreBillingController;
+use App\Http\Controllers\Api\V1\AppStoreWebhookController;
 use App\Http\Controllers\Api\V1\ApprovalAuditController;
 use App\Http\Controllers\Api\V1\BlogPostController;
 use App\Http\Controllers\Api\V1\CaptionAssistController;
@@ -166,6 +168,12 @@ Route::post('/enterprise/contact', EnterpriseContactController::class)
 Route::post('/webhooks/google-play', GooglePlayWebhookController::class)
     ->middleware('throttle:600,1')
     ->name('api.v1.webhooks.google-play');
+
+// App Store Server Notifications V2: signed by Apple inside the payload,
+// checked by the controller.
+Route::post('/webhooks/app-store', AppStoreWebhookController::class)
+    ->middleware('throttle:600,1')
+    ->name('api.v1.webhooks.app-store');
 
 // Creem calls this, not a browser: no auth, no CSRF (api routes have
 // none), and the HMAC-SHA256 raw-body signature is the authentication.
@@ -397,6 +405,14 @@ Route::post('/billing/google/verify', [GooglePlayBillingController::class, 'veri
 Route::post('/billing/google/credits', [GooglePlayCreditsController::class, 'store'])
     ->middleware(['auth:sanctum', 'throttle:20,1'])
     ->name('api.v1.billing.google.credits');
+
+// In-App Purchase: the iPhone app hands over a plan or a Credits top-up.
+Route::post('/billing/apple/verify', [AppStoreBillingController::class, 'verify'])
+    ->middleware(['auth:sanctum', 'throttle:20,1'])
+    ->name('api.v1.billing.apple.verify');
+Route::post('/billing/apple/credits', [AppStoreBillingController::class, 'credits'])
+    ->middleware(['auth:sanctum', 'throttle:20,1'])
+    ->name('api.v1.billing.apple.credits');
 
 // Authenticated: Sanctum SPA cookie, or a bearer token (OAuth access token
 // or personal API key) — which EnforceTokenScope fences to config('mcp.routes').

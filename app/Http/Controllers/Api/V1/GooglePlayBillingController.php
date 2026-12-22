@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Exceptions\AppStoreRefused;
 use App\Exceptions\GooglePlayRefused;
 use App\Http\Controllers\Controller;
 use App\Models\Subscription;
@@ -67,6 +68,10 @@ class GooglePlayBillingController extends Controller
             if (Subscription::grants($target['status'], $target['period_end'])
                 && $user->subscriptions()->where('provider', Subscription::PROVIDER_CREEM)->entitled()->exists()) {
                 throw GooglePlayRefused::activeWebSubscription();
+            }
+            if (Subscription::grants($target['status'], $target['period_end'])
+                && $user->subscriptions()->where('provider', Subscription::PROVIDER_APPLE)->entitled()->exists()) {
+                throw AppStoreRefused::activeSubscription();
             }
 
             return GooglePlayBilling::apply($user, $row, $token, $remote, $lineItem, $target);

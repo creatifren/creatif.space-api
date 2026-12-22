@@ -65,6 +65,27 @@ return [
         'rtdn_service_account_email' => env('GOOGLE_PLAY_RTDN_SA_EMAIL'),
     ],
 
+    // In-App Purchase in the iPhone app. Nothing here is secret: Apple signs
+    // what it sends, checked against its root certificate (Apple Root CA -
+    // G3, apple.com/certificateauthority) by fingerprint.
+    'app_store' => [
+        'bundle_id' => env('APPLE_CLIENT_ID', 'space.creatif.app'),
+        'root_sha256' => '63343abfb89a6a03ebb57e9b3f5fa7be7c4f5c756f3017b3a8c488c3653e9179',
+        // App Store product id => the plan and period it sells.
+        'products' => [
+            'space.creatif.app.pro_monthly' => ['plan' => 'pro', 'period' => 'monthly'],
+            'space.creatif.app.pro_yearly' => ['plan' => 'pro', 'period' => 'yearly'],
+            'space.creatif.app.max_monthly' => ['plan' => 'max', 'period' => 'monthly'],
+            'space.creatif.app.max_yearly' => ['plan' => 'max', 'period' => 'yearly'],
+        ],
+        // Credits top-ups (consumable), list price in US cents: the same as on Google Play.
+        'credits' => [
+            'space.creatif.app.credits_50000' => ['credits' => 50_000, 'cents' => 499],
+            'space.creatif.app.credits_100000' => ['credits' => 100_000, 'cents' => 999],
+            'space.creatif.app.credits_250000' => ['credits' => 250_000, 'cents' => 2499],
+        ],
+    ],
+
     // Payments — Creem is the merchant of record: hosted checkout for plans
     // and Credits, and a signed webhook. Test-mode keys only work against
     // the test host, so test_mode and the key must agree. Product ids differ
