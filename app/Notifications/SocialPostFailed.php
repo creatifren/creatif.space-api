@@ -33,7 +33,7 @@ class SocialPostFailed extends Notification implements ShouldQueue
     {
         $networks = $this->post->targets()->with('account')->get()
             ->map(fn ($t) => $t->account?->platform)->filter()->unique()
-            ->map(fn ($p) => match ((string) $p) { 'linkedin' => 'LinkedIn', 'tiktok' => 'TikTok', 'youtube' => 'YouTube', 'x' => 'X', default => ucfirst((string) $p) })
+            ->map(fn ($p) => match ($p->value) { 'linkedin' => 'LinkedIn', 'tiktok' => 'TikTok', 'youtube' => 'YouTube', 'x' => 'X', default => ucfirst($p->value) })
             ->implode(', ');
 
         if ($this->unconfirmed()) {
