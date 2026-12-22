@@ -54,7 +54,7 @@ interface SocialProvider
      * our user (or a claim tag).
      *
      * @param  array{handle?: string, app_password?: string}  $bluesky
-     * @param  string|null  $client  the app shell the connect started in (`android`), or null for the web
+     * @param  string|null  $client  the app shell the connect started in (`android`, `ios`), or null for the web
      *
      * @throws ConnectionException
      */

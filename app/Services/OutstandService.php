@@ -63,8 +63,8 @@ class OutstandService implements SocialProvider
      * Bluesky has no OAuth: it connects right here, and the "URL" is the
      * connect page the browser would have returned to.
      *
-     * $client (`android`) rides in the sealed state, so the return can tell
-     * the frontend it is inside the app shell (`shell=android`).
+     * $client (`android` or `ios`) rides in the sealed state, so the return
+     * goes back to the app it started in (OutstandConnectController::forShell).
      *
      * @param  array{handle?: string, app_password?: string}  $bluesky
      *
