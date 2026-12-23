@@ -10,8 +10,10 @@ use App\Models\SocialPost;
 use App\Notifications\ApprovalExpired;
 use App\Support\ApprovalDeadline;
 use App\Support\SharePlan;
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -61,16 +63,22 @@ class ExpireUnapprovedPosts implements ShouldQueue
             if ($post->scheduled_at === null) {
                 continue;
             }
-            [$hours, $approver] = $this->answerHours($post, $hoursByUser);
-            $deadline = ApprovalDeadline::for($post, $hours, $asked[$post->id] ?? null);
+            [$hours, $approver, $since] = $this->answerHours($post, $hoursByUser);
+            $deadline = ApprovalDeadline::for($post, $hours, ApprovalDeadline::later($asked[$post->id] ?? null, $since));
             if ($deadline->isFuture()) {
                 continue;
             }
 
-            $changed = SocialPost::query()->whereKey($post->id)
-                ->where('status', SocialPostStatus::Scheduled->value)
-                ->whereIn('approval', $held)
-                ->update(['status' => SocialPostStatus::Failed->value, 'fail_reason' => self::REASON]);
+            // An approval under way holds this lock while the relay answers:
+            // left alone, the next run sees what it became.
+            $changed = 0;
+            Cache::lock("social-post:{$post->id}:approve", 30)->get(function () use ($post, $held, &$changed): void {
+                $changed = SocialPost::query()->whereKey($post->id)
+                    ->where('status', SocialPostStatus::Scheduled->value)
+                    ->whereIn('approval', $held)
+                    ->whereNull('provider_post_id')
+                    ->update(['status' => SocialPostStatus::Failed->value, 'fail_reason' => self::REASON]);
+            });
             if ($changed !== 1) {
                 continue;
             }
@@ -91,8 +99,8 @@ class ExpireUnapprovedPosts implements ShouldQueue
      * The strictest deadline of the Share plans covering this post's
      * accounts; 0 (its time) when none does.
      *
-     * @param  array<int, array<int, array{hours: int, accounts: list<int>, approver: ?string}>>  $cache
-     * @return array{0: int, 1: ?string} hours, and who was asked (for the owner's email)
+     * @param  array<int, array<int, array{hours: int, accounts: list<int>, approver: ?string, since: ?CarbonImmutable}>>  $cache
+     * @return array{0: int, 1: ?string, 2: ?CarbonImmutable} hours, who was asked (for the owner's email), and since when the plan exists
      */
     private function answerHours(SocialPost $post, array &$cache): array
     {
@@ -105,6 +113,7 @@ class ExpireUnapprovedPosts implements ShouldQueue
             ->map(fn (SocialApprovalLink $l) => [
                 'hours' => min($l->answerHours(), self::MAX_HOURS),
                 'accounts' => SharePlan::accountIds($l),
+                'since' => $l->created_at === null ? null : CarbonImmutable::instance($l->created_at),
                 'approver' => $l->clientLabel?->approver_name ?: ($l->approver_email === null ? null : explode('@', $l->approver_email)[0]),
             ])
             ->values()
@@ -113,13 +122,15 @@ class ExpireUnapprovedPosts implements ShouldQueue
         $accounts = $post->targets->pluck('social_account_id')->map(fn ($id) => (int) $id)->all();
         $hours = 0;
         $approver = null;
+        $since = null;
         foreach ($cache[$post->user_id] as $plan) {
             if (array_intersect($accounts, $plan['accounts']) !== [] && $plan['hours'] >= $hours) {
                 $hours = $plan['hours'];
                 $approver = $plan['approver'];
+                $since = $plan['since'];
             }
         }
 
-        return [$hours, $approver];
+        return [$hours, $approver, $since];
     }
 }

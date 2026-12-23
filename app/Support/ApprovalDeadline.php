@@ -17,6 +17,8 @@ use Carbon\CarbonImmutable;
  *   moved, with less than answer_hours left would otherwise be stopped before
  *   the client had seen it. Short notice includes GRACE_HOURS more, so a post
  *   sent 24 h 5 min ahead does not leave the client five minutes.
+ * A post that waited before its plan existed counts from the plan's start
+ * (callers pass the later of the two).
  */
 final class ApprovalDeadline
 {
@@ -72,6 +74,12 @@ final class ApprovalDeadline
             ->each(fn (object $row) => $later($byUlid[(string) $row->subject_id], $row->at));
 
         return $asked;
+    }
+
+    /** The later of two moments, either of which may be missing. */
+    public static function later(?CarbonImmutable $a, ?CarbonImmutable $b): ?CarbonImmutable
+    {
+        return $a === null || ($b !== null && $b->greaterThan($a)) ? $b : $a;
     }
 
     public static function for(SocialPost $post, int $hours, ?CarbonImmutable $asked): CarbonImmutable

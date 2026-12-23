@@ -9,6 +9,7 @@ use App\Models\SocialPost;
 use App\Models\Subscription;
 use App\Models\User;
 use App\Support\SharePlan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 
@@ -185,6 +186,20 @@ describe('not approved in time', function () {
         (new ExpireUnapprovedPosts)->handle();
         expect($post->refresh()->status->value)->toBe('failed');
     })->with(['two hours' => 2, 'ten hours' => 10, 'just over a day' => 24.1]);
+
+    it('leaves a post alone while an approval is under way', function () {
+        [$owner, , $account] = v132Owner();
+        $post = v132Post($owner, $account, ['scheduled_at' => now()->subMinute()]);
+
+        $lock = Cache::lock("social-post:{$post->id}:approve", 60);
+        $lock->get();
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('scheduled');
+
+        $lock->release();
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('failed');
+    });
 
     it('does the same for a waiting post moved to a near time', function () {
         [$owner, $label, $account] = v132Owner();

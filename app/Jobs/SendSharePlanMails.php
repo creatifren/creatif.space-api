@@ -31,9 +31,10 @@ use Throwable;
  * - Invite (G92): once, the first time the plan has posts waiting for them
  *   (claimed in reminded_at — Share plans never use the Content Plan
  *   reminder, whose job only reads links with dates).
- * - New posts: posts sent or sent again since the last email (version
+ * - New posts: posts sent, sent again or moved close to their time since the last email (version
  *   history), GROUP_MINUTES after the first of them so posts added together
- *   come in one email; at most MAX_PER_DAY a day, the rest wait for the next.
+ *   come in one email; at most MAX_PER_DAY a day, the rest wait for the next
+ *   (a post that needs an answer within a day does not wait).
  * - Deadline reminder: one per post, about a day before its answer
  *   deadline (ApprovalDeadline), not for a post they were asked about within
  *   that day (the email above just told them); off when the owner turned
@@ -85,14 +86,16 @@ class SendSharePlanMails implements ShouldQueue
 
     private function forLink(SocialApprovalLink $link, CarbonImmutable $now): void
     {
-        if ($link->user === null || $link->user->status !== UserStatus::Active || ! SharePlan::asks($link)) {
+        if ($link->user === null || $link->user->status !== UserStatus::Active || ! SharePlan::asks($link)
+            || $this->coveredByLabel($link)) {
             return;
         }
 
         $waiting = $this->waiting($link);
+        $since = $link->created_at === null ? null : CarbonImmutable::instance($link->created_at);
         $asked = ApprovalDeadline::askedAt($waiting);
         $hours = $link->answerHours();
-        $deadline = fn (SocialPost $p): CarbonImmutable => ApprovalDeadline::for($p, $hours, $asked[$p->id] ?? null);
+        $deadline = fn (SocialPost $p): CarbonImmutable => ApprovalDeadline::for($p, $hours, ApprovalDeadline::later($asked[$p->id] ?? null, $since));
         // Only posts they can still answer.
         $waiting = $waiting->filter(fn (SocialPost $p) => $deadline($p)->isAfter($now))->values();
         if ($waiting->isEmpty()) {
@@ -121,6 +124,9 @@ class SendSharePlanMails implements ShouldQueue
 
         // 2. New posts: sent (again) since the last email.
         $last = $link->last_reminded_at === null ? null : CarbonImmutable::instance($link->last_reminded_at);
+        // Moved, or asked without a version, shortly before its deadline: they have to hear of it too.
+        $urgent = fn (SocialPost $p): bool => isset($asked[$p->id]) && ($last === null || $asked[$p->id]->isAfter($last))
+            && $asked[$p->id]->isAfter($deadline($p)->subHours(self::REMIND_HOURS));
         $newIds = DB::table('social_post_versions')
             ->whereIn('social_post_id', $waiting->pluck('id'))
             ->whereIn('kind', ['sent', 'resent'])
@@ -128,8 +134,8 @@ class SendSharePlanMails implements ShouldQueue
             ->distinct()
             ->pluck('social_post_id')
             ->all();
-        $new = $waiting->whereIn('id', $newIds);
-        if ($new->isNotEmpty() && $ready($new) && self::underDailyCap($link, $now)) {
+        $new = $waiting->filter(fn (SocialPost $p) => in_array($p->id, $newIds) || $urgent($p));
+        if ($new->isNotEmpty() && $ready($new) && ($new->contains($urgent) || self::underDailyCap($link, $now))) {
             $claimed = SocialApprovalLink::query()->whereKey($link->id)
                 ->where(fn ($q) => $last === null ? $q->whereNull('last_reminded_at') : $q->where('last_reminded_at', $link->getRawOriginal('last_reminded_at')))
                 ->update(['last_reminded_at' => $now]);
@@ -143,9 +149,12 @@ class SendSharePlanMails implements ShouldQueue
         if (($link->user->social_settings['remind_approver'] ?? true) === false) {
             return;
         }
-        $due = $waiting->filter(function (SocialPost $p) use ($deadline, $asked, $now) {
+        $invited = CarbonImmutable::instance($link->reminded_at);
+        $due = $waiting->filter(function (SocialPost $p) use ($deadline, $asked, $invited, $now) {
             $d = $deadline($p);
-            if (isset($asked[$p->id]) && $asked[$p->id]->isAfter($d->subHours(self::REMIND_HOURS))) {
+            // Told within that day already: by the invite, or by the email about new posts.
+            $day = $d->subHours(self::REMIND_HOURS);
+            if ($invited->isAfter($day) || (isset($asked[$p->id]) && $asked[$p->id]->isAfter($day))) {
                 return false;
             }
 
@@ -155,6 +164,27 @@ class SendSharePlanMails implements ShouldQueue
         if ($due->isNotEmpty()) {
             Notification::route('mail', $email)->notify(new SharePlanDeadlineReminder($link, $due->all(), $soonest($due)));
         }
+    }
+
+    /**
+     * One account's plan next to a label's plan with the same approver: the
+     * label's emails already cover its posts.
+     */
+    private function coveredByLabel(SocialApprovalLink $link): bool
+    {
+        if ($link->kind !== SocialApprovalLink::KIND_ACCOUNT) {
+            return false;
+        }
+        $accounts = SharePlan::accountIds($link);
+
+        return SocialApprovalLink::query()
+            ->real()
+            ->live()
+            ->where('user_id', $link->user_id)
+            ->where('kind', SocialApprovalLink::KIND_LABEL)
+            ->where('approver_email', $link->approver_email)
+            ->get()
+            ->contains(fn (SocialApprovalLink $l) => SharePlan::asks($l) && array_diff($accounts, SharePlan::accountIds($l)) === []);
     }
 
     private static function underDailyCap(SocialApprovalLink $link, CarbonImmutable $now): bool
