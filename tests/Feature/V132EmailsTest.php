@@ -265,6 +265,7 @@ it('does not email the approver about a post they took their own approval back o
     Notification::assertSentOnDemand(SharePlanDigest::class, fn (SharePlanDigest $n) => $n->new === 1);
 
     // The owner changes it and sends it again: that is news.
+    $this->travel(1)->minutes();
     $post->fresh()->update(['approval' => 'revision']);
     $post->fresh()->update(['approval' => 'client']);
     $this->travel(20)->minutes();
