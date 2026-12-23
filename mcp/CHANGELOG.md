@@ -7,8 +7,6 @@ Versions of the remote MCP server at `https://mcp.creatif.space/mcp`
 
 ## Unreleased
 
-`schedule_posts` (23 Dec 2026): a batch whose request dies halfway is taken back by the API within about 15 minutes, Credits included. `batch_failed` with `details.rollback_failed` says some posts are still being taken back instead of "nothing was scheduled".
-
 v1.32 (20 Dec 2026, API #335):
 
 72 tools (was 67).
