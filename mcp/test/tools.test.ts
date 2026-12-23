@@ -262,7 +262,7 @@ describe('get_credits', () => {
       connected_accounts: limits.connected_accounts,
       scheduling: limits.scheduling,
       approval_clients: limits.approval_clients,
-      features: limits.features,
+      features: { approval_links: true, analytics: false, delivery_history: false, branding_removed: false, insight: false },
       urls: limits.urls,
       renewal: { resets_at: '2026-12-01T00:00:00+00:00', days_until: expect.any(Number) },
     });

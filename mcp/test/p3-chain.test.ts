@@ -49,11 +49,11 @@ describe('B9: every error code a tool throws itself is listed in its description
 });
 
 describe('AI captions dropped (13 Nov): no suggest_caption; get_credits features as the plan says', () => {
-  it('lists no suggest_caption tool, and passes features.ai_caption through unchanged', async () => {
+  it('lists no suggest_caption tool, and leaves what is parked in the app out of features', async () => {
     expect(ALL_TOOLS.some((t) => t.name === 'suggest_caption')).toBe(false);
     const credits = () => ({ body: { data: { plan: 'pro', limits: { plan: { key: 'pro' }, features: { ai_caption: true, insight: true } } } } });
     const out = await call('get_credits', {}, { 'GET /credits': credits });
-    expect(out.features).toEqual({ ai_caption: true, insight: true });
+    expect(out.features).toEqual({ insight: true });
   });
 });
 

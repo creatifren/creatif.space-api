@@ -7,6 +7,8 @@ Versions of the remote MCP server at `https://mcp.creatif.space/mcp`
 
 ## Unreleased
 
+Words follow the app (QA-11, 23 Dec 2026): the server instructions no longer list Galleries and Engage, and name `get_share_plan_link`; `get_credits.features` leaves out what is parked in the app (`spaces`, `ai_caption`, `ai_reply_suggestions`, `comment_to_dm`). All tools still work.
+
 v1.32 (20 Dec 2026, API #335):
 
 72 tools (was 67).
