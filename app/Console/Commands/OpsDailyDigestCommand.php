@@ -4,8 +4,11 @@ namespace App\Console\Commands;
 
 use App\Enums\SocialPostTargetStatus;
 use App\Models\SocialPostTarget;
+use App\Notifications\OpsBackupFailed;
 use App\Notifications\OpsDailyDigest;
+use App\Support\DbBackupStatus;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
@@ -24,6 +27,7 @@ class OpsDailyDigestCommand extends Command
     public function handle(): int
     {
         $since = now()->subDay();
+        $this->backupTooOld();
 
         $jobs = collect();
         $table = (string) config('queue.failed.table', 'failed_jobs');
@@ -52,5 +56,17 @@ class OpsDailyDigestCommand extends Command
         $this->info("Sent: {$jobs->count()} failed jobs, {$publishes->count()} failed publishes.");
 
         return self::SUCCESS;
+    }
+
+    /** db:backup mails its own failures; this catches one that never ran or was killed. */
+    private function backupTooOld(): void
+    {
+        $last = DbBackupStatus::last();
+        if (! app()->environment('production') || ($last !== null && $last->isAfter(now()->subHours(36)))) {
+            return;
+        }
+        if (Cache::add('db-backup:alerted', 1, now()->addDay())) {
+            Notification::route('mail', (string) config('services.ops.alert_email'))->notify(new OpsBackupFailed($last));
+        }
     }
 }

@@ -196,7 +196,8 @@ Schedule::command('ops:accounts-alert')->hourlyAt(17)->withoutOverlapping();
  * when the last good one is 23 hours old, so a failed one is tried again.
  */
 if (app()->environment('production')) {
-    Schedule::command('db:backup --if-older=23')->hourlyAt(40)->withoutOverlapping();
+    // 55 minutes: a killed run must not hold the lock for a day.
+    Schedule::command('db:backup --if-older=23')->hourlyAt(40)->withoutOverlapping(55);
 }
 
 /*

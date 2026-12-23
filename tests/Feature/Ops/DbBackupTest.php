@@ -97,6 +97,46 @@ it('counts a broken dump as a failure and mails the owner once a day', function 
     Notification::assertSentOnDemandTimes(OpsBackupFailed::class, 1);
 })->with(['refused' => ['', 2], 'cut off' => ["CREATE TABLE users (id int);\n", 0]]);
 
+it('removes what a killed run left on the disk', function () {
+    $old = sys_get_temp_dir().'/cs-db-killed'.uniqid();
+    $running = sys_get_temp_dir().'/cs-db-running'.uniqid();
+    foreach ([$old, $running] as $dir) {
+        mkdir($dir, 0700);
+        file_put_contents($dir.'/db.sql', 'left');
+    }
+    touch($old, time() - 7200);
+    dbbDump("-- Dump completed\n");
+    dbbRun();
+
+    expect(is_dir($old))->toBeFalse()->and(is_dir($running))->toBeTrue();
+    unlink($running.'/db.sql');
+    rmdir($running);
+});
+
+it('counts a refused upload as a failure', function () {
+    dbbDump("-- Dump completed\n");
+    Storage::shouldReceive('disk')->with('backups')->andReturn($disk = Mockery::mock());
+    $disk->shouldReceive('writeStream')->andThrow(new RuntimeException('AccessDenied'));
+
+    expect(dbbRun())->toBe(1)
+        ->and(DbBackupStatus::last())->toBeNull()
+        ->and(is_dir($this->seen['dir']))->toBeFalse();
+    Notification::assertSentOnDemandTimes(OpsBackupFailed::class, 1);
+});
+
+it('mails the owner from the morning check when no copy was made for 36 hours', function () {
+    $env = app()->environment();
+    app()['env'] = 'production';
+    DbBackupStatus::mark();
+    $this->artisan('ops:daily-digest')->assertSuccessful();
+    Notification::assertNothingSent();
+
+    $this->travel(37)->hours();
+    $this->artisan('ops:daily-digest')->assertSuccessful();
+    app()['env'] = $env;
+    Notification::assertSentOnDemandTimes(OpsBackupFailed::class, 1);
+});
+
 it('does nothing on another kind of database', function () {
     Process::fake();
     config(['database.connections.dbb' => ['driver' => 'sqlite', 'database' => ':memory:']]);

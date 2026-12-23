@@ -70,6 +70,7 @@ return [
             'bucket' => env('BACKUP_BUCKET', 'creatif-space-backups'),
             'endpoint' => env('AWS_ENDPOINT'),
             'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', false),
+            'http' => ['connect_timeout' => 10, 'timeout' => 300],
             'throw' => true,
             'report' => false,
         ],

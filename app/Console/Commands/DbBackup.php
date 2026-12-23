@@ -37,6 +37,7 @@ class DbBackup extends Command
 
     public function handle(): int
     {
+        $this->sweep();
         $hours = (int) $this->option('if-older');
         $last = DbBackupStatus::last();
         if ($hours > 0 && $last !== null && $last->isAfter(CarbonImmutable::now()->subHours($hours))) {
@@ -72,18 +73,39 @@ class DbBackup extends Command
             Log::error('db.backup_failed', ['error' => $why]);
             $this->error('Backup failed: '.$why);
             if (Cache::add('db-backup:alerted', 1, now()->addDay())) {
-                Notification::route('mail', (string) config('services.ops.alert_email'))->notify(new OpsBackupFailed($last));
+                try {
+                    Notification::route('mail', (string) config('services.ops.alert_email'))->notify(new OpsBackupFailed($last));
+                } catch (Throwable $mail) {
+                    // Not sent: the next hour tries again.
+                    Cache::forget('db-backup:alerted');
+                    Log::error('db.backup_alert_failed', ['error' => Str::limit($mail->getMessage(), 300)]);
+                }
             }
 
             return self::FAILURE;
         } finally {
-            foreach (glob($dir.'/{,.}*', GLOB_BRACE) ?: [] as $f) {
-                if (is_file($f)) {
-                    @unlink($f);
-                }
-            }
-            @rmdir($dir);
+            $this->clear($dir);
         }
+    }
+
+    /** A killed run can't clean up: its dump and options file must not stay on the disk. */
+    private function sweep(): void
+    {
+        foreach (glob(sys_get_temp_dir().'/cs-db-*', GLOB_ONLYDIR) ?: [] as $old) {
+            if ((int) @filemtime($old) < time() - 2700) {
+                $this->clear($old);
+            }
+        }
+    }
+
+    private function clear(string $dir): void
+    {
+        foreach (glob($dir.'/*') ?: [] as $f) {
+            if (is_file($f)) {
+                @unlink($f);
+            }
+        }
+        @rmdir($dir);
     }
 
     /**
@@ -140,6 +162,23 @@ class DbBackup extends Command
         }
         fclose($in);
         gzclose($out);
+        // gzclose() doesn't say when the disk was full: open the file again and compare.
+        $check = gzopen($gz, 'rb');
+        if ($check === false) {
+            throw new RuntimeException('The dump could not be compressed.');
+        }
+        $hash = hash_init('sha256');
+        while (! gzeof($check)) {
+            $chunk = gzread($check, 1 << 20);
+            if ($chunk === false || $chunk === '') {
+                break;
+            }
+            hash_update($hash, $chunk);
+        }
+        gzclose($check);
+        if (hash_final($hash) !== hash_file('sha256', $sql)) {
+            throw new RuntimeException('The compressed dump is not complete.');
+        }
         unlink($sql);
 
         return $gz;
