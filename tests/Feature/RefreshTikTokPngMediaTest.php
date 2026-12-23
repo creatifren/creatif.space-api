@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Services\Analytics;
 use App\Services\OutstandService;
 use App\Support\SocialPostRelay;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -37,7 +38,7 @@ beforeEach(function () {
 
 function rtpRelay(int $patchStatus = 200): void
 {
-    Http::swap(new \Illuminate\Http\Client\Factory);
+    Http::swap(new Factory);
     Http::fake([
         'api.outstand.test/v1/media/upload' => Http::response(['success' => true, 'data' => ['id' => 'm1', 'upload_url' => 'https://outstand-media.r2.test/put/m1', 'expires_in' => 3600]]),
         'outstand-media.r2.test/*' => Http::response('', 200),
@@ -105,6 +106,69 @@ it('sends the media again as JPEG, keeps caption and slot, and does it once', fu
         && $r['tiktok']['postMode'] === 'DIRECT_POST');
     // Our row is untouched: same slot, status, caption, media.
     expect($post->fresh()->getAttributes())->toBe($before);
+});
+
+it('counts the slot in UTC: a post two hours away is still sent again', function () {
+    rtpPost(with: ['scheduled_at' => Carbon::parse('2026-12-23 10:00:00', 'UTC')]);
+
+    rtpRun();
+
+    expect(rtpPatches())->toBe(1);
+});
+
+it('keeps each network\'s own caption and placement', function () {
+    $post = rtpPost(with: ['type' => 'reels']);
+    $facebook = SocialAccount::factory()->for($post->user)->create(['platform' => 'facebook', 'provider' => 'outstand']);
+    $post->targets()->create(['social_account_id' => $facebook->id, 'status' => 'pending', 'configuration' => ['caption' => 'For Facebook']]);
+
+    rtpRun();
+
+    Http::assertSent(fn (HttpRequest $r) => $r->method() === 'PATCH'
+        && $r['facebook']['content'] === 'For Facebook' && $r['facebook']['publishAsReel'] === true
+        && ! array_key_exists('accounts', $r->data()));
+});
+
+it('leaves a post alone when one of its files was deleted', function () {
+    $post = rtpPost();
+    $gone = '01M7AZ2QDP4WHM21D0Z0675999';
+    $post->update(['media' => [...$post->media, ['url' => "https://acct.r2.cloudflarestorage.com/creatif-space/u/{$post->user->ulid}/{$gone}.jpg?X-Amz-Signature=x"]]]);
+
+    rtpRun();
+
+    Http::assertNothingSent();
+});
+
+it('does not touch the relay when a PNG cannot be converted', function () {
+    $post = rtpPost();
+    Storage::disk('s3')->put(File::query()->where('user_id', $post->user_id)->firstOrFail()->path, 'not an image');
+
+    rtpRun();
+
+    expect(rtpPatches())->toBe(0);
+});
+
+it('sends the newest version when the post is moved while the update is on its way', function () {
+    $post = rtpPost();
+    $moved = false;
+    Http::swap(new Factory);
+    Http::fake([
+        'api.outstand.test/v1/media/upload' => Http::response(['success' => true, 'data' => ['id' => 'm1', 'upload_url' => 'https://outstand-media.r2.test/put/m1']]),
+        'outstand-media.r2.test/*' => Http::response('', 200),
+        'api.outstand.test/v1/media/m1/confirm' => Http::response(['success' => true, 'data' => ['id' => 'm1', 'url' => 'https://media.outstand.so/org_x/m1/photo.jpg']]),
+        'api.outstand.test/v1/posts/*' => function () use ($post, &$moved) {
+            if (! $moved) {
+                $moved = true;
+                SocialPost::query()->findOrFail($post->id)->update(['scheduled_at' => Carbon::parse('2027-01-02 11:00:00', 'UTC')]);
+            }
+
+            return Http::response(['success' => true]);
+        },
+    ]);
+
+    rtpRun();
+
+    $slots = Http::recorded(fn (HttpRequest $r) => $r->method() === 'PATCH')->map(fn ($pair) => $pair[0]['scheduledAt'])->values()->all();
+    expect($slots)->toBe(['2026-12-30T11:00:00Z', '2027-01-02T11:00:00Z']);
 });
 
 it('leaves every other post alone', function (string $platform, string $mime, array $with) {

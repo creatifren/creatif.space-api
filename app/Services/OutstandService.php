@@ -1197,6 +1197,22 @@ class OutstandService implements SocialProvider
         return [$hosted, false];
     }
 
+    /**
+     * Copy a TikTok post's media to Outstand ahead of the send, PNGs as JPEG;
+     * body() then reuses the copies (HOSTED_CACHE_HOURS).
+     *
+     * @param  array<int, array<string, mixed>>  $media
+     *
+     * @throws RuntimeException|RequestException|ConnectionException when a copy cannot be made
+     */
+    public function prepareTikTokMedia(array $media): void
+    {
+        foreach (array_values($media) as $i => $m) {
+            $url = (string) ($m['url'] ?? '');
+            $this->hostedMedia($url, self::filename($url, $i), true);
+        }
+    }
+
     private static function hostedKey(File $file): string
     {
         return 'outstand:hosted:'.$file->ulid.':'.($file->checksum ?? (string) $file->size_bytes);
