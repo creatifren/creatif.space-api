@@ -9,6 +9,7 @@ use App\Models\SocialPost;
 use App\Models\Subscription;
 use App\Models\User;
 use App\Support\SharePlan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 
@@ -156,9 +157,10 @@ describe('not approved in time', function () {
     it('stops a post still waiting inside its Share plan deadline, and tells the owner', function () {
         [$owner, $label, $account] = v132Owner();
         SharePlan::linkFor($label);
-        $soon = v132Post($owner, $account, ['scheduled_at' => now()->addHours(10)]);
-        $later = v132Post($owner, $account, ['scheduled_at' => now()->addDays(3)]);
+        $soon = v132Post($owner, $account, ['scheduled_at' => now()->addDays(3)]);
+        $later = v132Post($owner, $account, ['scheduled_at' => now()->addDays(6)]);
 
+        $this->travel(24 * 2 + 1)->hours();
         (new ExpireUnapprovedPosts)->handle();
 
         expect($soon->refresh()->status->value)->toBe('failed')
@@ -166,6 +168,49 @@ describe('not approved in time', function () {
             ->and($later->refresh()->status->value)->toBe('scheduled')
             // The owner is told once (the notice is claimed).
             ->and($soon->failure_notified_at)->not->toBeNull();
+    });
+
+    it('keeps a post sent at short notice approvable until its time', function (float $hours) {
+        [$owner, $label, $account] = v132Owner();
+        SharePlan::linkFor($label);
+        $post = v132Post($owner, $account, ['scheduled_at' => now()->addMinutes((int) ($hours * 60))]);
+
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('scheduled');
+
+        $this->travel((int) ($hours * 60) - 5)->minutes();
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('scheduled');
+
+        $this->travel(6)->minutes();
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('failed');
+    })->with(['two hours' => 2, 'ten hours' => 10, 'just over a day' => 24.1]);
+
+    it('leaves a post alone while an approval is under way', function () {
+        [$owner, , $account] = v132Owner();
+        $post = v132Post($owner, $account, ['scheduled_at' => now()->subMinute()]);
+
+        $lock = Cache::lock("social-post:{$post->id}:approve", 60);
+        $lock->get();
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('scheduled');
+
+        $lock->release();
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('failed');
+    });
+
+    it('does the same for a waiting post moved to a near time', function () {
+        [$owner, $label, $account] = v132Owner();
+        SharePlan::linkFor($label);
+        $post = v132Post($owner, $account, ['scheduled_at' => now()->addDays(9)]);
+        $this->travel(3)->days();
+
+        $this->actingAs($owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['scheduled_at' => now()->addHours(8)->toIso8601String()])->assertOk();
+        (new ExpireUnapprovedPosts)->handle();
+
+        expect($post->refresh()->status->value)->toBe('scheduled');
     });
 
     it('stops an old waiting post whose time passed, but not an approved one', function () {

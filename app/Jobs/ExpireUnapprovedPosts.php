@@ -8,10 +8,12 @@ use App\Enums\SocialPostStatus;
 use App\Models\SocialApprovalLink;
 use App\Models\SocialPost;
 use App\Notifications\ApprovalExpired;
+use App\Support\ApprovalDeadline;
 use App\Support\SharePlan;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -21,8 +23,9 @@ use Throwable;
  * Failed with that reason (nothing was charged — held posts are charged when
  * they are sent) and the owner is told once; it can be rescheduled.
  *
- * Deadline: answer_hours (default 24) before its time on a Share plan the
- * post's accounts are on; for any other held post, its time itself — an old
+ * Deadline (ApprovalDeadline): answer_hours (default 24) before its time on a
+ * Share plan the post's accounts are on, or its time when it was sent at short
+ * notice; for any other held post, its time itself — an old
  * post left "waiting" with a past time stops waiting (backlog #2).
  */
 class ExpireUnapprovedPosts implements ShouldQueue
@@ -55,20 +58,24 @@ class ExpireUnapprovedPosts implements ShouldQueue
             ->get();
 
         $hoursByUser = [];
+        $asked = ApprovalDeadline::askedAt($candidates);
         foreach ($candidates as $post) {
             if ($post->scheduled_at === null) {
                 continue;
             }
-            [$hours, $approver] = $this->answerHours($post, $hoursByUser);
-            $deadline = CarbonImmutable::instance($post->scheduled_at)->subHours($hours);
+            [$hours, $approver, $since] = $this->answerHours($post, $hoursByUser);
+            $deadline = ApprovalDeadline::for($post, $hours, ApprovalDeadline::later($asked[$post->id] ?? null, $since));
             if ($deadline->isFuture()) {
                 continue;
             }
 
-            $changed = SocialPost::query()->whereKey($post->id)
+            // An approval under way holds this lock while the relay answers:
+            // left alone, the next run sees what it became.
+            $changed = Cache::lock("social-post:{$post->id}:approve", 30)->get(fn (): int => SocialPost::query()->whereKey($post->id)
                 ->where('status', SocialPostStatus::Scheduled->value)
                 ->whereIn('approval', $held)
-                ->update(['status' => SocialPostStatus::Failed->value, 'fail_reason' => self::REASON]);
+                ->whereNull('provider_post_id')
+                ->update(['status' => SocialPostStatus::Failed->value, 'fail_reason' => self::REASON]));
             if ($changed !== 1) {
                 continue;
             }
@@ -89,8 +96,8 @@ class ExpireUnapprovedPosts implements ShouldQueue
      * The strictest deadline of the Share plans covering this post's
      * accounts; 0 (its time) when none does.
      *
-     * @param  array<int, array<int, array{hours: int, accounts: list<int>, approver: ?string}>>  $cache
-     * @return array{0: int, 1: ?string} hours, and who was asked (for the owner's email)
+     * @param  array<int, array<int, array{hours: int, accounts: list<int>, approver: ?string, since: ?CarbonImmutable}>>  $cache
+     * @return array{0: int, 1: ?string, 2: ?CarbonImmutable} hours, who was asked (for the owner's email), and since when the plan exists
      */
     private function answerHours(SocialPost $post, array &$cache): array
     {
@@ -103,6 +110,7 @@ class ExpireUnapprovedPosts implements ShouldQueue
             ->map(fn (SocialApprovalLink $l) => [
                 'hours' => min($l->answerHours(), self::MAX_HOURS),
                 'accounts' => SharePlan::accountIds($l),
+                'since' => $l->created_at === null ? null : CarbonImmutable::instance($l->created_at),
                 'approver' => $l->clientLabel?->approver_name ?: ($l->approver_email === null ? null : explode('@', $l->approver_email)[0]),
             ])
             ->values()
@@ -111,13 +119,15 @@ class ExpireUnapprovedPosts implements ShouldQueue
         $accounts = $post->targets->pluck('social_account_id')->map(fn ($id) => (int) $id)->all();
         $hours = 0;
         $approver = null;
+        $since = null;
         foreach ($cache[$post->user_id] as $plan) {
             if (array_intersect($accounts, $plan['accounts']) !== [] && $plan['hours'] >= $hours) {
                 $hours = $plan['hours'];
                 $approver = $plan['approver'];
+                $since = $plan['since'];
             }
         }
 
-        return [$hours, $approver];
+        return [$hours, $approver, $since];
     }
 }

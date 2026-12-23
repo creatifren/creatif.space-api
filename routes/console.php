@@ -174,10 +174,10 @@ Schedule::job(new SendApprovedHeldPosts)->everyFiveMinutes()->withoutOverlapping
 Schedule::job(new ExpireUnapprovedPosts)->everyFiveMinutes()->withoutOverlapping();
 
 /*
- * v1.32 emails to Share plan approvers: invite once, a daily digest when
- * something new waits, one deadline reminder per post.
+ * v1.32 emails to Share plan approvers: invite once, new posts about 15
+ * minutes after they were added, one deadline reminder per post.
  */
-Schedule::job(new SendSharePlanMails)->hourlyAt(7)->withoutOverlapping();
+Schedule::job(new SendSharePlanMails)->everyFiveMinutes()->withoutOverlapping();
 
 /*
  * The morning ops mail: failed jobs and failed publishes in the last 24h,

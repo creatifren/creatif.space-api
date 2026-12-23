@@ -20,8 +20,9 @@ use Illuminate\Support\Str;
  * - One switch, "Ask for approval" (share_ask): off = view only.
  * - Only the approver (or someone in the owner's workspace) opens it, after
  *   signing in — the slug can be guessed, so the sign-in is the lock.
- * - A post not approved answer_hours (24) before its time does not go out
- *   (ExpireUnapprovedPosts).
+ * - A post not approved answer_hours (24) before its time does not go out;
+ *   one sent at short notice can be approved until its time
+ *   (ExpireUnapprovedPosts, ApprovalDeadline).
  */
 final class SharePlan
 {

@@ -50,10 +50,17 @@ it('invites the approver once, when the plan first has posts waiting', function 
     SharePlan::linkFor($label);
     v132mPost($owner, $account);
 
+    // Posts added together come in one email: it waits 15 minutes.
+    (new SendSharePlanMails)->handle();
+    Notification::assertNothingSent();
+    v132mPost($owner, $account);
+
+    $this->travel(16)->minutes();
     (new SendSharePlanMails)->handle();
     (new SendSharePlanMails)->handle();
 
     Notification::assertSentOnDemandTimes(SharePlanInvite::class, 1);
+    Notification::assertSentOnDemand(SharePlanInvite::class, fn (SharePlanInvite $n) => $n->waiting === 2);
     Notification::assertSentOnDemand(SharePlanInvite::class, $toDita());
     $mail = (new SharePlanInvite(SharePlan::linkFor($label), 1, now()->toImmutable()))->toMail(new AnonymousNotifiable);
     expect($mail->subject)->toBe('Rizal shared Kopi Senja’s plan')
@@ -71,30 +78,135 @@ it('sends nothing when Ask for approval is off', function () {
     Notification::assertNothingSent();
 });
 
-it('sends a daily digest only for posts sent since the last email', function () use ($toDita) {
+it('emails new posts about 15 minutes after they were added, together, once', function () use ($toDita) {
     [$owner, $label, $account] = v132mOwner();
     SharePlan::linkFor($label);
     v132mPost($owner, $account);
-    (new SendSharePlanMails)->handle();
+    $this->travel(16)->minutes();
+    (new SendSharePlanMails)->handle(); // the invite
 
-    $this->travel(25)->hours();
+    $this->travel(1)->hours();
     (new SendSharePlanMails)->handle();
     Notification::assertSentOnDemandTimes(SharePlanDigest::class, 0);
 
     v132mPost($owner, $account, ['scheduled_at' => now()->addDays(5)]);
+    $this->travel(10)->minutes();
+    v132mPost($owner, $account, ['scheduled_at' => now()->addDays(6)]);
     (new SendSharePlanMails)->handle();
-    Notification::assertSentOnDemand(SharePlanDigest::class, fn (SharePlanDigest $n, $c, $to) => $n->new === 1 && $to->routes['mail'] === 'dita@kopisenja.test');
+    Notification::assertSentOnDemandTimes(SharePlanDigest::class, 0);
+
+    $this->travel(6)->minutes();
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemand(SharePlanDigest::class, fn (SharePlanDigest $n, $c, $to) => $n->new === 2 && $to->routes['mail'] === 'dita@kopisenja.test');
 
     (new SendSharePlanMails)->handle();
     Notification::assertSentOnDemandTimes(SharePlanDigest::class, 1);
 });
 
+it('sends at most six new-post emails a day; the rest come with the next', function () {
+    $this->travelTo(now()->startOfDay()->addHours(6));
+    [$owner, $label, $account] = v132mOwner();
+    SharePlan::linkFor($label);
+    foreach (range(1, 9) as $i) {
+        v132mPost($owner, $account, ['scheduled_at' => now()->addDays(5)]);
+        $this->travel(20)->minutes();
+        (new SendSharePlanMails)->handle(); // the first one is the invite
+        $this->travel(1)->minutes();
+    }
+    Notification::assertSentOnDemandTimes(SharePlanDigest::class, 6);
+
+    $this->travel(1)->days();
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanDigest::class, 7);
+    Notification::assertSentOnDemand(SharePlanDigest::class, fn (SharePlanDigest $n) => $n->new === 2);
+});
+
+it('tells the approver at once about a post that goes out within the hour, with its own time as the deadline', function () {
+    [$owner, $label, $account] = v132mOwner();
+    SharePlan::linkFor($label);
+    $post = v132mPost($owner, $account, ['scheduled_at' => now()->addMinutes(40)]);
+
+    (new SendSharePlanMails)->handle();
+    (new SendSharePlanMails)->handle();
+
+    Notification::assertSentOnDemand(SharePlanInvite::class, fn (SharePlanInvite $n) => $n->deadline->getTimestamp() === $post->fresh()->scheduled_at->getTimestamp());
+    // The invite just told them: no reminder on top.
+    Notification::assertSentOnDemandTimes(SharePlanDeadlineReminder::class, 0);
+});
+
+it('tells the approver about a waiting post moved to a near time', function () {
+    [$owner, $label, $account] = v132mOwner();
+    SharePlan::linkFor($label);
+    $post = v132mPost($owner, $account, ['scheduled_at' => now()->addDays(9)]);
+    $this->travel(16)->minutes();
+    (new SendSharePlanMails)->handle(); // the invite
+    $this->travel(3)->days();
+
+    $this->actingAs($owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['scheduled_at' => now()->addHours(8)->toIso8601String()])->assertOk();
+    $this->travel(16)->minutes();
+    (new SendSharePlanMails)->handle();
+    (new SendSharePlanMails)->handle();
+
+    Notification::assertSentOnDemandTimes(SharePlanDigest::class, 1);
+    Notification::assertSentOnDemandTimes(SharePlanDeadlineReminder::class, 0);
+});
+
+it('lets a post due tonight past the daily cap', function () {
+    $this->travelTo(now()->startOfDay()->addHours(6));
+    [$owner, $label, $account] = v132mOwner();
+    SharePlan::linkFor($label);
+    foreach (range(1, 8) as $i) {
+        v132mPost($owner, $account, ['scheduled_at' => now()->addDays(5)]);
+        $this->travel(20)->minutes();
+        (new SendSharePlanMails)->handle();
+        $this->travel(1)->minutes();
+    }
+    Notification::assertSentOnDemandTimes(SharePlanDigest::class, 6);
+
+    v132mPost($owner, $account, ['scheduled_at' => now()->addHours(9)]);
+    $this->travel(20)->minutes();
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanDigest::class, 7);
+});
+
+it('does not remind right after an invite, for posts that waited before the plan existed', function () {
+    [$owner, $label, $account] = v132mOwner();
+    v132mPost($owner, $account, ['scheduled_at' => now()->addDays(4)]);
+    $this->travel(56)->hours();
+    SharePlan::linkFor($label);
+
+    (new ExpireUnapprovedPosts)->handle();
+    (new SendSharePlanMails)->handle(); // the invite
+    $this->travel(5)->minutes();
+    (new SendSharePlanMails)->handle();
+
+    Notification::assertSentOnDemandTimes(SharePlanInvite::class, 1);
+    Notification::assertSentOnDemandTimes(SharePlanDeadlineReminder::class, 0);
+});
+
+it('emails once when the label and one of its accounts both have a plan', function () {
+    [$owner, $label, $account] = v132mOwner();
+    SharePlan::linkFor($label);
+    SharePlan::linkFor($account);
+    v132mPost($owner, $account);
+
+    $this->travel(16)->minutes();
+    (new SendSharePlanMails)->handle();
+
+    Notification::assertSentOnDemandTimes(SharePlanInvite::class, 1);
+});
+
 it('reminds the approver once, about a day before the answer deadline', function () {
     [$owner, $label, $account] = v132mOwner();
     SharePlan::linkFor($label);
-    v132mPost($owner, $account, ['scheduled_at' => now()->addHours(24 + 10)]);
+    v132mPost($owner, $account, ['scheduled_at' => now()->addHours(24 * 4)]);
 
+    $this->travel(1)->hours();
     (new SendSharePlanMails)->handle(); // the invite
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanDeadlineReminder::class, 0);
+
+    $this->travel(24 * 2)->hours();
     (new SendSharePlanMails)->handle(); // the reminder
     (new SendSharePlanMails)->handle(); // nothing more
 
@@ -104,8 +216,9 @@ it('reminds the approver once, about a day before the answer deadline', function
 it('tells the owner who did not answer when a post is not approved in time', function () {
     [$owner, $label, $account] = v132mOwner();
     SharePlan::linkFor($label);
-    v132mPost($owner, $account, ['scheduled_at' => now()->addHours(5)]);
+    v132mPost($owner, $account, ['scheduled_at' => now()->addDays(3)]);
 
+    $this->travel(24 * 2 + 1)->hours();
     (new ExpireUnapprovedPosts)->handle();
 
     Notification::assertSentTo($owner, ApprovalExpired::class, fn (ApprovalExpired $n) => $n->approver === 'Dita');

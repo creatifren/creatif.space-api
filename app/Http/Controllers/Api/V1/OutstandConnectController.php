@@ -140,7 +140,8 @@ class OutstandConnectController extends Controller
         $outstandError = self::providerError($request);
         if ($outstandError !== null && ! self::alreadyElsewhere($outstandError)) {
             $reason = self::reasonFor($outstandError);
-            Log::info('social.connect_return', $log + ['outcome' => $reason, 'error' => mb_substr($outstandError, 0, 200)]);
+            // Warning: production keeps no info lines, and this one says why.
+            Log::warning('social.connect_return', $log + ['outcome' => $reason, 'error' => mb_substr($outstandError, 0, 200)]);
 
             return self::failed($network, $reason);
         }
@@ -212,7 +213,9 @@ class OutstandConnectController extends Controller
             ->where('status', SocialAccountStatus::Connected)
             ->count();
 
-        Log::info('social.connect_return', $log + ['outcome' => $connected > 0 ? 'synced' : 'nothing']);
+        $connected > 0
+            ? Log::info('social.connect_return', $log + ['outcome' => 'synced'])
+            : Log::warning('social.connect_return', $log + ['outcome' => 'nothing']);
 
         if ($connected === 0) {
             return self::failed($network, 'no_account');
