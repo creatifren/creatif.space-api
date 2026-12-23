@@ -110,6 +110,21 @@ describe('schedule_posts', () => {
     expect(err.next_step).toMatch(/preview again/);
   });
 
+  it('a post that could not be taken back yet: batch_failed never says nothing was scheduled', async () => {
+    const client = await open(
+      routes({
+        'POST /social-posts/send-batch': () => ({
+          status: 409,
+          body: { message: 'One post was refused, so the batch is being taken back.', code: 'batch_failed', failed_post_id: P2, reason: 'boom', rolled_back: [], rollback_failed: [P1] },
+        }),
+      }),
+    );
+    await client.callTool({ name: 'schedule_posts', arguments: { posts: POSTS } });
+    const err = payload(await client.callTool({ name: 'schedule_posts', arguments: { posts: POSTS, confirm: true } })).error;
+    expect(err).toMatchObject({ code: 'batch_failed', details: { rollback_failed: [P1] } });
+    expect(`${err.message} ${err.next_step}`).not.toMatch(/nothing was scheduled/i);
+  });
+
   it('preview_stale from the API → the new preview in details, which can then be confirmed', async () => {
     let first = true;
     const client = await open(

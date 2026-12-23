@@ -1,13 +1,16 @@
 <?php
 
+use App\Jobs\TakeBackStalledBatch;
 use App\Models\Plan;
 use App\Models\SocialAccount;
 use App\Models\SocialPost;
 use App\Models\Subscription;
 use App\Models\User;
 use App\Support\Credits;
+use App\Support\SocialPostRelay;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 
 /*
  * POST /social-posts/send-batch (MCP schedule_posts): up to 10 drafts
@@ -221,4 +224,90 @@ it('runs once per Idempotency-Key: a repeated request replays, nothing is sent t
 
     expect($again->json())->toBe($first->json());
     expect(Http::recorded(fn (HttpRequest $r) => $r->method() === 'POST')->count())->toBe(1);
+});
+
+/** A batch that died on the way: the first $done posts are at the relay, the next has only its time. */
+function sbStalled(User $user, array $posts, int $done): TakeBackStalledBatch
+{
+    $rows = [];
+    foreach ($posts as $i => $post) {
+        $slot = now()->addDays($i + 1)->startOfSecond();
+        $rows[] = ['post' => $post->ulid, 'slot' => $slot->getTimestamp(), 'was' => null];
+        if ($i <= $done) {
+            $post->update(['scheduled_at' => $slot]);
+        }
+        if ($i < $done) {
+            app(SocialPostRelay::class)->send($post->fresh(['user']));
+        }
+    }
+
+    return new TakeBackStalledBatch('01BATCH', $user->id, $rows);
+}
+
+it('takes back a batch whose request died halfway', function () {
+    sbRelay();
+    $user = sbUser();
+    $posts = [sbDraft($user), sbDraft($user), sbDraft($user), sbDraft($user)];
+    $before = Credits::total($user);
+    $job = sbStalled($user, $posts, done: 2);
+    expect(Credits::total($user))->toBeLessThan($before);
+
+    // Still alive a moment ago: left alone.
+    TakeBackStalledBatch::beat('01BATCH');
+    $job->handle(app(SocialPostRelay::class));
+    expect($posts[0]->fresh()->status->value)->toBe('scheduled');
+
+    $this->travel(TakeBackStalledBatch::BEAT_SECONDS + 1)->seconds();
+    $job->handle(app(SocialPostRelay::class));
+    foreach ($posts as $p) {
+        $fresh = $p->fresh();
+        expect($fresh->status->value)->toBe('draft')->and($fresh->provider_post_id)->toBeNull()->and($fresh->scheduled_at)->toBeNull();
+    }
+    expect(Credits::total($user))->toBe($before);
+});
+
+it('leaves a whole batch alone, and one that ended', function () {
+    sbRelay();
+    $user = sbUser();
+    $posts = [sbDraft($user), sbDraft($user)];
+    sbStalled($user, $posts, done: 2)->handle(app(SocialPostRelay::class));
+    expect($posts[0]->fresh()->status->value)->toBe('scheduled')->and($posts[1]->fresh()->status->value)->toBe('scheduled');
+
+    // Finished, then the owner took one post off: still not a stalled batch.
+    $more = [sbDraft($user), sbDraft($user)];
+    $job = sbStalled($user, $more, done: 1);
+    TakeBackStalledBatch::ended('01BATCH', true);
+    $job->handle(app(SocialPostRelay::class));
+    expect($more[0]->fresh()->status->value)->toBe('scheduled');
+});
+
+it('queues the take-back before the first send, and keeps it open when a post does not come back', function () {
+    Queue::fake([TakeBackStalledBatch::class]);
+    $creates = 0;
+    $deletes = 0;
+    Http::fake(['api.postforme.test/*' => function (HttpRequest $r) use (&$creates, &$deletes) {
+        if ($r->method() === 'DELETE') {
+            return ++$deletes === 1 ? Http::response(['message' => 'down'], 500) : Http::response(['ok' => true]);
+        }
+
+        return ++$creates === 2
+            ? Http::response(['message' => 'boom'], 500)
+            : Http::response(['id' => 'post_'.str()->random(10), 'status' => 'scheduled']);
+    }]);
+    $user = sbUser();
+    $posts = [sbDraft($user), sbDraft($user)];
+
+    sbSend($this, $user, sbItems($this, $user, $posts))->assertStatus(409)
+        ->assertJsonPath('rollback_failed', [$posts[0]->ulid])
+        ->assertJsonPath('message', fn (string $m) => ! str_contains($m, 'Nothing was scheduled'));
+    expect($posts[0]->fresh()->status->value)->toBe('scheduled');
+
+    $job = null;
+    Queue::assertPushed(TakeBackStalledBatch::class, function (TakeBackStalledBatch $j) use (&$job) {
+        $job = $j;
+
+        return $j->delay !== null;
+    });
+    $job->handle(app(SocialPostRelay::class));
+    expect($posts[0]->fresh()->status->value)->toBe('draft')->and($posts[0]->fresh()->provider_post_id)->toBeNull();
 });

@@ -6,6 +6,7 @@ use App\Enums\SocialPostStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Middleware\CapTokenSends;
 use App\Http\Resources\SocialPostResource;
+use App\Jobs\TakeBackStalledBatch;
 use App\Models\SocialPost;
 use App\Models\User;
 use App\Support\Credits;
@@ -16,6 +17,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -37,11 +40,16 @@ use Throwable;
  * runs to the end even if the caller stops waiting (the MCP answers "still
  * running" and asks again; the Idempotency-Key replays this answer), so a
  * time limit never cuts it off between "time set" and "sent" (27 Nov: a
- * draft was left with its time filled in).
+ * draft was left with its time filled in). If the request itself dies on the
+ * way, or a post cannot be taken back at once, TakeBackStalledBatch finishes
+ * the job a few minutes later: never half a batch.
  */
 class SocialPostBatchController extends Controller
 {
     public const MAX = 10;
+
+    /** Past this, the batch stops and is taken back (TakeBackStalledBatch looks after LOOK_AFTER_SECONDS). */
+    private const MAX_SECONDS = 240;
 
     public function send(Request $request, SocialPostRelay $relay): JsonResponse
     {
@@ -127,21 +135,39 @@ class SocialPostBatchController extends Controller
         // 2. Send one by one; on a refusal, take back the ones already sent.
         $was = $posts->map(fn (SocialPost $p) => $p->scheduled_at);
         $sent = [];
+        // Queued before the first send, so nothing that happens to this
+        // request can leave half a batch behind.
+        $batch = (string) Str::ulid();
+        TakeBackStalledBatch::beat($batch);
+        TakeBackStalledBatch::dispatch($batch, $user->id, $items->map(fn (array $item) => [
+            'post' => $item['post_id'],
+            'slot' => Carbon::parse($item['scheduled_at'])->getTimestamp(),
+            'was' => $was[$item['post_id']]?->getTimestamp(),
+        ])->values()->all())->delay(now()->addSeconds(TakeBackStalledBatch::LOOK_AFTER_SECONDS));
+        $began = microtime(true);
         foreach ($items as $item) {
             $post = $posts[$item['post_id']];
             try {
+                if (microtime(true) - $began > self::MAX_SECONDS) {
+                    throw new RuntimeException('Sending took too long. Try again, or schedule fewer posts at once.');
+                }
+                TakeBackStalledBatch::beat($batch);
                 $post->update(['scheduled_at' => Carbon::parse($item['scheduled_at'])->setTimezone((string) config('app.timezone'))]);
                 $relay->sendOrHold($post);
                 $sent[] = $post;
             } catch (Throwable $e) {
                 $post->update(['scheduled_at' => $was[$post->ulid], 'status' => SocialPostStatus::Draft, 'raw_payload' => null]);
-                [$back, $stuck] = $this->rollBack($relay, $sent, $was->all());
+                [$back, $stuck] = $this->rollBack($relay, $sent, $was->all(), fn () => TakeBackStalledBatch::beat($batch));
+                // One that could not be taken back: the job asks the relay again.
+                TakeBackStalledBatch::ended($batch, $stuck === []);
                 if ($byToken) {
                     CapTokenSends::release($user, $items->count());
                 }
                 Log::warning('social.batch_rolled_back', ['user' => $user->id, 'failed' => $post->ulid, 'error' => $e->getMessage(), 'stuck' => $stuck]);
 
-                return self::refuse('batch_failed', 'Nothing was scheduled: one post was refused, so the others were taken back.', 409, [
+                return self::refuse('batch_failed', $stuck === []
+                    ? 'Nothing was scheduled: one post was refused, so the others were taken back.'
+                    : 'One post was refused, so the batch is being taken back. '.count($stuck).' of the others did not come back yet: we keep trying for the next minutes. Check them before you schedule again.', 409, [
                     'failed_post_id' => $post->ulid,
                     'reason' => $e->getMessage(),
                     'rolled_back' => $back,
@@ -151,6 +177,8 @@ class SocialPostBatchController extends Controller
             }
         }
 
+        TakeBackStalledBatch::ended($batch, true);
+
         return response()->json(['data' => [
             'scheduled' => collect($sent)->map(fn (SocialPost $p) => new SocialPostResource($p->fresh()->load('targets.account')))->all(),
         ]]);
@@ -159,13 +187,15 @@ class SocialPostBatchController extends Controller
     /**
      * @param  list<SocialPost>  $sent
      * @param  array<string, mixed>  $was  each post's scheduled_at before the batch, by ulid
+     * @param  \Closure(): void  $alive  called before each post
      * @return array{0: list<string>, 1: list<string>}
      */
-    private function rollBack(SocialPostRelay $relay, array $sent, array $was): array
+    private function rollBack(SocialPostRelay $relay, array $sent, array $was, \Closure $alive): array
     {
         $back = [];
         $stuck = [];
         foreach (array_reverse($sent) as $post) {
+            $alive();
             try {
                 $relay->recall($post, 'Batch schedule taken back');
                 $post->update(['status' => SocialPostStatus::Draft, 'scheduled_at' => $was[$post->ulid] ?? null, 'raw_payload' => null]);
