@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { FetchLike } from './auth/introspection.js';
 
 /** Which kind of client made the call, from the OAuth client name (or an API key). */
@@ -56,6 +57,7 @@ export class PostHogAnalytics implements Analytics, FreeAnalytics {
     private readonly key: string,
     private readonly host: string,
     private readonly fetchImpl: FetchLike = fetch,
+    private readonly retryMs = 1_000,
   ) {}
 
   toolCalled(distinctId: string, event: ToolCallEvent): void {
@@ -74,20 +76,41 @@ export class PostHogAnalytics implements Analytics, FreeAnalytics {
   }
 
   private capture(name: string, distinctId: string, properties: Record<string, unknown>): void {
-    this.fetchImpl(`${this.host}/i/v0/e/`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        api_key: this.key,
-        event: name,
-        distinct_id: distinctId,
-        properties,
-        timestamp: new Date().toISOString(),
-      }),
-      signal: AbortSignal.timeout(3_000),
-    }).catch(() => {
-      /* analytics never breaks a tool call */
+    const body = JSON.stringify({
+      api_key: this.key,
+      event: name,
+      distinct_id: distinctId,
+      properties,
+      timestamp: new Date().toISOString(),
+      // The same id on the second try: PostHog keeps one of the two.
+      uuid: randomUUID(),
     });
+    void this.deliver(name, body);
+  }
+
+  /** Two tries, then one log line: a lost event used to leave no trace at all. */
+  private async deliver(name: string, body: string): Promise<void> {
+    let why = '';
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await this.fetchImpl(`${this.host}/i/v0/e/`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (res.ok) return;
+        why = `HTTP ${res.status}`;
+        // Refused for what it is: sending it again changes nothing.
+        if (res.status < 500 && res.status !== 429) break;
+      } catch (e) {
+        const cause = (e as { cause?: { code?: unknown } } | null)?.cause?.code;
+        why = typeof cause === 'string' ? cause : e instanceof Error ? e.name : 'failed';
+      }
+      if (attempt === 1) await new Promise((r) => setTimeout(r, this.retryMs));
+    }
+    // The event's name and the reason only, never its content.
+    console.warn(`analytics: ${name} not delivered (${why})`);
   }
 }
 
