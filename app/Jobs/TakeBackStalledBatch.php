@@ -196,7 +196,7 @@ class TakeBackStalledBatch implements ShouldQueue
             $post = SocialPost::query()->with('user')->find($id);
             if ($post === null || $post->status !== SocialPostStatus::Scheduled || $post->provider_post_id !== $remote
                 || ($remote === null && ! SocialPostRelay::horizonHeld($post))
-                || $post->scheduled_at === null || $post->scheduled_at->getTimestamp() < time() + self::TOO_LATE_SECONDS) {
+                || $post->scheduled_at === null || $post->scheduled_at->getTimestamp() < now()->getTimestamp() + self::TOO_LATE_SECONDS) {
                 return;
             }
             $relay->recall($post, 'Batch schedule taken back');
