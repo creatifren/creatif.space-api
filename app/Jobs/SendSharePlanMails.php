@@ -175,7 +175,9 @@ class SendSharePlanMails implements ShouldQueue
             }
 
             return $d->isAfter($now) && $d->lte($now->addHours(self::REMIND_HOURS));
-        })->filter(fn (SocialPost $p) => Cache::add('share-plan-remind:'.$p->id.':'.$deadline($p)->getTimestamp(), 1, now()->addDays(9)))->values();
+        })->filter(fn (SocialPost $p) => Cache::add(
+            // The late one after a take-back is its own reminder: the first may have gone out before they approved.
+            'share-plan-remind:'.(isset($own[$p->id], $asked[$p->id]) && $asked[$p->id]->isAfter($deadline($p)->subHours(self::REMIND_HOURS)) ? 'again:' : '').$p->id.':'.$deadline($p)->getTimestamp(), 1, now()->addDays(9)))->values();
 
         if ($due->isNotEmpty()) {
             Notification::route('mail', $email)->notify(new SharePlanDeadlineReminder($link, $due->all(), $soonest($due)));

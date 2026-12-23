@@ -346,3 +346,44 @@ it('still reminds an approver who took their approval back within the last day, 
     Notification::assertSentOnDemandTimes(SharePlanDeadlineReminder::class, 1);
     Notification::assertSentOnDemandTimes(SharePlanDigest::class, 0);
 });
+
+it('sends the late reminder also when the normal one went out before the approval', function () {
+    $this->travelTo(now()->startOfHour());
+    [$owner, $label, $account] = v132mOwner();
+    $link = SharePlan::linkFor($label);
+    $dita = User::factory()->create(['email' => 'dita@kopisenja.test']);
+    $post = v132mPost($owner, $account, ['scheduled_at' => now()->addHours(100)]);
+    $slot = $post->fresh()->scheduled_at;
+    $this->travel(16)->minutes();
+    (new SendSharePlanMails)->handle(); // the invite
+
+    $this->travelTo($slot->subHours(48));
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanDeadlineReminder::class, 1);
+    $post->fresh()->update(['approval' => 'approved', 'approval_by' => 'Dita']);
+    $this->travelTo($slot->subHours(40));
+    $this->actingAs($dita, 'web')->postJson("/api/v1/a/{$link->token}/posts/{$post->ulid}/retract")->assertOk();
+
+    $this->travelTo($slot->subHours(29));
+    (new SendSharePlanMails)->handle();
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanDeadlineReminder::class, 2);
+});
+
+it('does not empty the approver an account link got by itself', function () {
+    $owner = User::factory()->create();
+    Handle::factory()->for($owner)->create(['name' => 'rizal']);
+    $account = SocialAccount::factory()->for($owner)->create(['username' => 'kopisenja']);
+    $link = SharePlan::linkFor($account);
+    $link->forceFill(['approver_email' => 'first@kopisenja.test'])->save();
+
+    $this->actingAs($owner)->postJson('/api/v1/client-labels', ['name' => 'Kopi Senja', 'account_ids' => [$account->ulid]])->assertCreated();
+    expect($link->fresh()->approver_email)->toBe('first@kopisenja.test');
+
+    // The client's own approver does come and go with the client.
+    $label = $owner->clientLabels()->where('name', 'Kopi Senja')->firstOrFail();
+    $this->actingAs($owner)->patchJson("/api/v1/client-labels/{$label->ulid}", ['approver_email' => 'dita@kopisenja.test'])->assertOk();
+    expect($link->fresh()->approver_email)->toBe('dita@kopisenja.test');
+    $this->actingAs($owner)->patchJson("/api/v1/client-labels/{$label->ulid}", ['approver_email' => null])->assertOk();
+    expect($link->fresh()->approver_email)->toBeNull();
+});

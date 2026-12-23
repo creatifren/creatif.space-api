@@ -166,14 +166,24 @@ final class SharePlan
      * A label changed: its own link, and the links its accounts have by
      * themselves (their approver is the label's).
      *
+     * An account link keeps an approver this label never gave it (the first
+     * person who decided on an open link): it is only replaced, not emptied.
+     *
      * @param  list<int>  $alsoAccounts  accounts that were on it until now
+     * @param  string|null  $before  the label's approver until now
      */
-    public static function syncLabel(ClientLabel $label, array $alsoAccounts = []): void
+    public static function syncLabel(ClientLabel $label, array $alsoAccounts = [], ?string $before = null): void
     {
         self::sync($label);
         $ids = array_unique([...$alsoAccounts, ...$label->accounts()->pluck('social_accounts.id')->all()]);
         SocialAccount::query()->where('user_id', $label->user_id)->whereIn('id', $ids)->get()
-            ->each(fn (SocialAccount $account) => self::sync($account));
+            ->each(function (SocialAccount $account) use ($label, $before): void {
+                $has = self::existing($account)?->approver_email;
+                if ($has !== null && self::approverEmail($account) === null && ! in_array($has, [$before, $label->approver_email], true)) {
+                    return;
+                }
+                self::sync($account);
+            });
     }
 
     /** Ask for approval on this link? (off = view only) */
