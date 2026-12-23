@@ -192,6 +192,14 @@ Schedule::command('ops:daily-digest')->dailyAt('06:20');
 Schedule::command('ops:accounts-alert')->hourlyAt(17)->withoutOverlapping();
 
 /*
+ * A copy of the database off the server, once a day: asked every hour, made
+ * when the last good one is 23 hours old, so a failed one is tried again.
+ */
+if (app()->environment('production')) {
+    Schedule::command('db:backup --if-older=23')->hourlyAt(40)->withoutOverlapping();
+}
+
+/*
  * Accounts whose deletion grace period (30 days) has passed are purged.
  */
 Schedule::command('accounts:purge-deleted')->dailyAt('03:25')->withoutOverlapping();
