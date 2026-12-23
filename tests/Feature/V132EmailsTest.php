@@ -5,6 +5,7 @@ use App\Jobs\SendSharePlanMails;
 use App\Models\Handle;
 use App\Models\SocialAccount;
 use App\Models\SocialPost;
+use App\Models\Subscription;
 use App\Models\User;
 use App\Notifications\ApprovalExpired;
 use App\Notifications\SharePlanDeadlineReminder;
@@ -406,18 +407,40 @@ it('takes the approver off the account links when their client is removed', func
 
     $new = SharePlan::existing($account);
     expect($labelLink->fresh()->revoked_at)->not->toBeNull()
-        ->and($link->fresh()->revoked_at)->not->toBeNull()
-        ->and($new->id)->not->toBe($link->id)
+        ->and($new->id)->toBe($link->id)
         ->and($new->token)->not->toBe($link->token)
         ->and($new->slug)->toBe($link->slug)
         ->and($new->answer_hours)->toBe(6)
         ->and($new->approver_email)->toBeNull();
     $this->actingAs($dita, 'web')->getJson($url)->assertForbidden();
+    // The address she had before is gone, so she cannot become its approver again.
+    $this->actingAs($dita, 'web')->getJson("/api/v1/a/{$link->token}")->assertNotFound();
+});
+
+it('closes the old address also when the account is taken off the client first, and keeps an approver the link got by itself', function () {
+    $owner = User::factory()->create();
+    Handle::factory()->for($owner)->create(['name' => 'rizal']);
+    $account = SocialAccount::factory()->for($owner)->create(['username' => 'kopisenja']);
+    $id = $this->actingAs($owner)->postJson('/api/v1/client-labels', [
+        'name' => 'Kopi Senja', 'approver_email' => 'dita@kopisenja.test', 'account_ids' => [$account->ulid],
+    ])->assertCreated()->json('data.id');
+    $link = SharePlan::linkFor($account);
+
+    $this->actingAs($owner)->putJson("/api/v1/social-accounts/{$account->ulid}/client-labels", ['client_ids' => []])->assertOk();
+    expect($link->fresh()->approver_email)->toBeNull()->and($link->fresh()->token)->not->toBe($link->token);
+
+    $link = $link->fresh();
+    $link->forceFill(['approver_email' => 'first@kopisenja.test'])->save();
+    $this->actingAs($owner)->patchJson("/api/v1/social-accounts/{$account->ulid}/share", ['answer_hours' => 12])->assertOk();
+    $this->actingAs($owner)->deleteJson("/api/v1/client-labels/{$id}")->assertNoContent();
+    expect($link->fresh()->approver_email)->toBe('first@kopisenja.test')->and($link->fresh()->token)->toBe($link->token);
 });
 
 it('hands the account link to the other client on it, and leaves it when the approver is the same or was never theirs', function () {
     $owner = User::factory()->create();
     Handle::factory()->for($owner)->create(['name' => 'rizal']);
+    Subscription::factory()->for($owner)->create();
+    $owner = User::query()->findOrFail($owner->id);
     [$one, $two, $three] = SocialAccount::factory()->for($owner)->count(3)->create()->all();
     $make = fn (string $name, ?string $email, array $accounts) => $this->actingAs($owner)->postJson('/api/v1/client-labels', [
         'name' => $name, 'approver_email' => $email, 'account_ids' => array_map(fn (SocialAccount $a) => $a->ulid, $accounts),

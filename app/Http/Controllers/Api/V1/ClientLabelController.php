@@ -110,7 +110,7 @@ class ClientLabelController extends Controller
         if ($approverChanged || array_key_exists('account_ids', $validated)) {
             \App\Support\SharePlan::syncLabel($clientLabel, $accountsBefore, $approverBefore);
         } else {
-            \App\Support\SharePlan::sync($clientLabel);
+            \App\Support\SharePlan::sync($clientLabel, approver: false);
         }
 
         return response()->json(['data' => $this->labelArray($request, $clientLabel->load('accounts:id,ulid,platform,username'))]);
@@ -146,8 +146,9 @@ class ClientLabelController extends Controller
             return response()->json(['message' => 'One of these clients is not yours.'], 422);
         }
         ClientBadges::flush();
+        $approversBefore = $socialAccount->clientLabels()->pluck('approver_email')->all();
         $socialAccount->clientLabels()->sync($ids);
-        \App\Support\SharePlan::sync($socialAccount);
+        \App\Support\SharePlan::syncAccount($socialAccount, $approversBefore);
 
         return response()->json(['data' => [
             'account_id' => $socialAccount->ulid,

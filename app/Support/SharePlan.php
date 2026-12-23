@@ -136,16 +136,24 @@ final class SharePlan
 
     /**
      * Keep the link in step with its label or account (slug, approver, name).
+     *
+     * @param  bool  $approver  false: only the rest changed, so an approver the link got by itself stays
      */
-    public static function sync(ClientLabel|SocialAccount $target): void
+    public static function sync(ClientLabel|SocialAccount $target, bool $approver = true): void
     {
         $link = self::existing($target);
         if ($link === null) {
             return;
         }
         $isLabel = $target instanceof ClientLabel;
-        $email = self::approverEmail($target);
+        $email = self::approverEmail($target) ?? ($approver ? null : $link->approver_email);
         if ($email !== $link->approver_email) {
+            if ($link->approver_email !== null) {
+                // The one who had it may still have the old address (/a/{token}, the
+                // calendar feed), and an emptied link belongs to the first who decides.
+                $token = Str::random(40);
+                $link->forceFill(['token' => $token, 'token_hash' => SocialApprovalLink::hashToken($token)]);
+            }
             // Someone else approves from now on (or somebody at last): asked
             // from this moment (askingSince), and invited like on a new link.
             $link->forceFill([
@@ -177,23 +185,14 @@ final class SharePlan
         self::sync($label);
         $ids = array_unique([...$alsoAccounts, ...$label->accounts()->pluck('social_accounts.id')->all()]);
         SocialAccount::query()->where('user_id', $label->user_id)->whereIn('id', $ids)->get()
-            ->each(function (SocialAccount $account) use ($label, $before): void {
-                $has = self::existing($account)?->approver_email;
-                if ($has !== null && self::approverEmail($account) === null && ! in_array($has, [$before, $label->approver_email], true)) {
-                    return;
-                }
-                self::sync($account);
-            });
+            ->each(fn (SocialAccount $account) => self::syncAccount($account, [$before, $label->approver_email]));
     }
 
     /**
      * A client is removed: its approver loses access (Rizal, 24 Dec 2026).
-     *
-     * The label's own link ends. A link of one of its accounts that this
-     * approver had is replaced by a new one, not just emptied: the old token
-     * may be in their browser, and an emptied link belongs to the first
-     * person who decides on it. Same address and answer time, for the
-     * approver of another client on the account, or nobody yet.
+     * The label's own link ends; a link of one of its accounts that this
+     * approver had goes to the approver of another client on the account, or
+     * to nobody yet. Older lists and Content Plan links stay as they are.
      */
     public static function removeLabel(ClientLabel $label): void
     {
@@ -207,18 +206,24 @@ final class SharePlan
                 ->update(['revoked_at' => now()]);
             $label->delete();
 
-            if ($email === null) {
-                return;
-            }
-            foreach ($accounts as $account) {
-                $link = self::existing($account);
-                if ($link === null || $link->approver_email !== $email || self::approverEmail($account) === $email) {
-                    continue;
-                }
-                $link->forceFill(['revoked_at' => now()])->save();
-                self::linkFor($account)->forceFill(['answer_hours' => $link->answer_hours])->save();
-            }
+            $accounts->each(fn (SocialAccount $account) => self::syncAccount($account, [$email]));
         });
+    }
+
+    /**
+     * The link of one account after its clients changed. An approver none of
+     * those clients gave it (the first person who decided on an open link) is
+     * only replaced, never emptied.
+     *
+     * @param  array<int, string|null>  $theirs  approvers its clients had until now, or have
+     */
+    public static function syncAccount(SocialAccount $account, array $theirs): void
+    {
+        $has = self::existing($account)?->approver_email;
+        if ($has !== null && ! in_array($has, $theirs, true) && self::approverEmail($account) === null) {
+            return;
+        }
+        self::sync($account);
     }
 
     /** Ask for approval on this link? (off = view only) */
