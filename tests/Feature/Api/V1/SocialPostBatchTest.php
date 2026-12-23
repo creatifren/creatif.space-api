@@ -408,3 +408,27 @@ it('queues the take-back before the first send, and goes on with only the post t
         ->and($posts[1]->fresh()->provider_post_id)->toBeNull()
         ->and(Credits::total($user))->toBe($before);
 });
+
+it('leaves a post that went out or was moved while the batch ran, and says so', function () {
+    $creates = 0;
+    $posts = [];
+    Http::fake(['api.postforme.test/*' => function (HttpRequest $r) use (&$creates, &$posts) {
+        if ($r->method() === 'POST' && ++$creates === 3) {
+            SocialPost::query()->whereKey($posts[0]->id)->update(['status' => 'published']);
+            SocialPost::query()->whereKey($posts[1]->id)->update(['scheduled_at' => now()->addDays(20)]);
+
+            return Http::response(['message' => 'boom'], 500);
+        }
+
+        return Http::response(['id' => 'post_'.str()->random(10), 'status' => 'scheduled']);
+    }]);
+    $user = sbUser();
+    $posts = [sbDraft($user), sbDraft($user), sbDraft($user)];
+
+    $res = sbSend($this, $user, sbItems($this, $user, $posts))->assertStatus(409)
+        ->assertJsonPath('rolled_back', [])->assertJsonPath('rollback_failed', [])
+        ->assertJsonPath('kept', [$posts[1]->ulid, $posts[0]->ulid]);
+    expect($res->json('message'))->not->toContain('Nothing was scheduled')
+        ->and($posts[0]->fresh()->status->value)->toBe('published')
+        ->and($posts[1]->fresh()->status->value)->toBe('scheduled');
+});

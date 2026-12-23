@@ -165,7 +165,7 @@ class SocialPostBatchController extends Controller
                 if (! in_array($post, $sent, true)) {
                     $post->update(['scheduled_at' => $was[$post->ulid], 'status' => SocialPostStatus::Draft, 'raw_payload' => null]);
                 }
-                [$back, $stuck] = $this->rollBack($relay, $sent, $was->all(), fn () => TakeBackStalledBatch::beat($batch));
+                [$back, $stuck, $kept] = $this->rollBack($relay, $sent, $was->all(), fn () => TakeBackStalledBatch::beat($batch));
                 // One that could not be taken back: the job asks the relay again.
                 if ($stuck === []) {
                     TakeBackStalledBatch::settle($batch);
@@ -177,16 +177,20 @@ class SocialPostBatchController extends Controller
                 if ($byToken) {
                     CapTokenSends::release($user, $items->count());
                 }
-                Log::warning('social.batch_rolled_back', ['user' => $user->id, 'failed' => $post->ulid, 'error' => $e->getMessage(), 'stuck' => $stuck]);
+                Log::warning('social.batch_rolled_back', ['user' => $user->id, 'failed' => $post->ulid, 'error' => $e->getMessage(), 'stuck' => $stuck, 'kept' => $kept]);
 
-                return self::refuse('batch_failed', $stuck === []
-                    ? 'Nothing was scheduled: one post was refused, so the others were taken back.'
-                    : 'One post was refused, so the batch is being taken back. '.count($stuck).' of the others did not come back yet: we keep trying for the next minutes. Check them before you schedule again.', 409, [
+                return self::refuse('batch_failed', match (true) {
+                    $stuck === [] && $kept === [] => 'Nothing was scheduled: one post was refused, so the others were taken back.',
+                    $stuck === [] => 'One post was refused, so the others were taken back, except '.count($kept).' that went out or was changed in the meantime. Check it before you schedule again.',
+                    default => 'One post was refused, so the batch is being taken back. '.count($stuck).' of the others did not come back yet: we keep trying for the next minutes. Check them before you schedule again.',
+                }, 409, [
                     'failed_post_id' => $post->ulid,
                     'reason' => $e->getMessage(),
                     'rolled_back' => $back,
                     // Taken back from us but not confirmed by the relay: shown so the user can check them.
                     'rollback_failed' => $stuck,
+                    // Out already, or moved or sent again by the user while this ran: left as they are.
+                    'kept' => $kept,
                 ]);
             }
         }
@@ -207,19 +211,26 @@ class SocialPostBatchController extends Controller
      * @param  list<SocialPost>  $sent
      * @param  array<string, mixed>  $was  each post's scheduled_at before the batch, by ulid
      * @param  \Closure(): void  $alive  called before each post
-     * @return array{0: list<string>, 1: list<string>}
+     * @return array{0: list<string>, 1: list<string>, 2: list<string>}  back, stuck, kept
      */
     private function rollBack(SocialPostRelay $relay, array $sent, array $was, \Closure $alive): array
     {
         $back = [];
         $stuck = [];
+        $kept = [];
         foreach (array_reverse($sent) as $post) {
             $alive();
             try {
-                // Already taken back, or sent again since: not this request's any more.
-                $now = SocialPost::query()->whereKey($post->id)->first(['id', 'status', 'provider_post_id']);
-                if ($now === null || $now->status !== SocialPostStatus::Scheduled || $now->provider_post_id !== $post->provider_post_id) {
-                    $back[] = $post->ulid;
+                $now = SocialPost::query()->whereKey($post->id)->first(['id', 'status', 'provider_post_id', 'scheduled_at']);
+                if ($now === null || $now->status === SocialPostStatus::Draft) {
+                    $back[] = $post->ulid; // already taken back
+
+                    continue;
+                }
+                // Out already, moved, or sent again since: not this request's any more.
+                if ($now->status !== SocialPostStatus::Scheduled || $now->provider_post_id !== $post->provider_post_id
+                    || $now->scheduled_at?->getTimestamp() !== $post->scheduled_at?->getTimestamp()) {
+                    $kept[] = $post->ulid;
 
                     continue;
                 }
@@ -232,7 +243,7 @@ class SocialPostBatchController extends Controller
             }
         }
 
-        return [$back, $stuck];
+        return [$back, $stuck, $kept];
     }
 
     /**

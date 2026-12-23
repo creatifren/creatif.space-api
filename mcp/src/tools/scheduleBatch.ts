@@ -214,6 +214,15 @@ export const schedulePosts = defineTool({
           details,
         );
       }
+      // One went out or was changed by the user meanwhile: not "nothing" either.
+      if (code === 'batch_failed' && Array.isArray(details.kept) && details.kept.length) {
+        throw new ToolError(
+          'batch_failed',
+          String(message ?? 'One post was refused; the others were taken back, except some that changed meanwhile.'),
+          'Tell the user which posts in details.kept were left as they are. Check them with get_post before scheduling anything again.',
+          details,
+        );
+      }
       if (mapped) throw new ToolError(mapped[0], String(message ?? 'Nothing was scheduled.'), mapped[1], details);
       throw e;
     }
