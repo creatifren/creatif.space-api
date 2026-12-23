@@ -6,6 +6,7 @@ use App\Enums\SocialPostStatus;
 use App\Models\SocialPost;
 use App\Support\SocialPostRelay;
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Cache;
@@ -22,12 +23,13 @@ use Throwable;
  *
  * The request keeps a record of what it handed over (sent(): the post and
  * its id at the relay). This job recalls only what is on that record and
- * still has that same id, so a post the owner scheduled again, moved, or that
- * already went out is never touched. No record: nothing to do.
+ * still has that same id and time, so a post the owner scheduled again, moved,
+ * or that already went out is never touched; nor is a batch the owner
+ * completed by hand. No record: nothing to do.
  *
  * Known gap, as with a single send: a process killed between the relay's
- * answer and our saving its id leaves one post nobody can match. It is
- * logged (social.batch_in_flight), not guessed at.
+ * answer and our saving its id leaves one post that reads as a draft here and
+ * is scheduled there. It is logged (social.batch_in_flight), not guessed at.
  */
 class TakeBackStalledBatch implements ShouldQueue
 {
@@ -42,6 +44,9 @@ class TakeBackStalledBatch implements ShouldQueue
     /** This close to its time a post may be going out: left alone. */
     private const TOO_LATE_SECONDS = 120;
 
+    /** A post saved as sent this soon after the request took it up was sent by the request, not by hand later. */
+    private const OWN_SEND_SECONDS = 600;
+
     /** Under the queue's retry_after (90 s): the rest waits for the next run. */
     private const RUN_SECONDS = 40;
 
@@ -53,10 +58,13 @@ class TakeBackStalledBatch implements ShouldQueue
 
     /* ── the request's side ── */
 
-    /** @param  array<string, int|null>  $was  each post's earlier time (Unix seconds), by ulid */
-    public static function open(string $batch, array $was): void
+    /**
+     * @param  array<string, int|null>  $was  each post's earlier time (Unix seconds), by ulid
+     * @param  array<string, int>  $slots  the time it gets, by ulid
+     */
+    public static function open(string $batch, array $was, array $slots): void
     {
-        self::save($batch, ['was' => $was, 'sent' => [], 'sending' => null, 'taking_back' => false]);
+        self::save($batch, ['was' => $was, 'slots' => $slots, 'sent' => [], 'sending' => null, 'sending_at' => 0, 'taking_back' => false]);
         self::beat($batch);
     }
 
@@ -70,6 +78,7 @@ class TakeBackStalledBatch implements ShouldQueue
 
         return self::edit($batch, function (array $r) use ($post): array {
             $r['sending'] = $post;
+            $r['sending_at'] = now()->getTimestamp();
 
             return $r;
         });
@@ -96,27 +105,34 @@ class TakeBackStalledBatch implements ShouldQueue
     /** Whole, or taken back completely. False: this job got there first. */
     public static function settle(string $batch): bool
     {
-        return (bool) Cache::lock(self::key($batch).':lock', 10)->block(5, function () use ($batch): bool {
-            if ((self::record($batch)['taking_back'] ?? false) === true) {
-                return false;
-            }
-            Cache::forget(self::key($batch));
-            Cache::forget(self::key($batch).':beat');
+        try {
+            return (bool) Cache::lock(self::key($batch).':lock', 10)->block(5, function () use ($batch): bool {
+                if ((self::record($batch)['taking_back'] ?? false) === true) {
+                    return false;
+                }
+                Cache::forget(self::key($batch));
+                Cache::forget(self::key($batch).':beat');
 
+                return true;
+            });
+        } catch (LockTimeoutException) {
+            // The posts are where they should be; the job sees that by itself later.
             return true;
-        });
+        }
     }
 
-    /** @param  list<string>  $stuck  posts the request could not take back: this job goes on with only those */
-    public static function handOver(string $batch, int $userId, array $stuck): void
+    /**
+     * The request could not take these back: this job goes on with only them.
+     *
+     * @param  array<string, string|null>  $stuck  their id at the relay, by ulid
+     * @param  array<string, int|null>  $was
+     * @param  array<string, int>  $slots
+     */
+    public static function handOver(string $batch, int $userId, array $stuck, array $was, array $slots): void
     {
-        Cache::lock(self::key($batch).':lock', 10)->block(5, function () use ($batch, $stuck): void {
-            $record = self::record($batch);
-            if ($record !== null) {
-                self::save($batch, [...$record, 'sent' => array_intersect_key($record['sent'], array_flip($stuck)), 'sending' => null, 'taking_back' => true]);
-            }
-            Cache::forget(self::key($batch).':beat');
-        });
+        // Written whole, not edited: it must hold even when the record was lost.
+        self::save($batch, ['was' => $was, 'slots' => $slots, 'sent' => $stuck, 'sending' => null, 'sending_at' => 0, 'taking_back' => true]);
+        Cache::forget(self::key($batch).':beat');
         self::dispatch($batch, $userId)->delay(now()->addMinute());
     }
 
@@ -134,8 +150,9 @@ class TakeBackStalledBatch implements ShouldQueue
 
                 return;
             }
-            if (count($record['sent']) === count($record['was'])) {
-                self::settle($this->batch); // every post is in: only the answer was lost
+            if (count($record['sent']) === count($record['was']) || $this->allIn(array_map('strval', array_keys($record['was'])))) {
+                // Every post is in: only the answer was lost, or the owner did the rest by hand.
+                self::settle($this->batch);
 
                 return;
             }
@@ -146,11 +163,14 @@ class TakeBackStalledBatch implements ShouldQueue
             $record = self::record($this->batch) ?? $record;
         }
         if ($record['sending'] !== null) {
-            Log::error('social.batch_in_flight', ['post' => $record['sending'], 'batch' => $this->batch]);
+            $record = $this->inFlight($record, $record['sending']);
+            self::save($this->batch, $record);
         }
 
         $began = microtime(true);
         $left = [];
+        $back = [];
+        $kept = [];
         foreach (array_reverse($record['sent'], true) as $ulid => $remote) {
             if (microtime(true) - $began > self::RUN_SECONDS) {
                 $left[$ulid] = $remote;
@@ -158,16 +178,21 @@ class TakeBackStalledBatch implements ShouldQueue
                 continue;
             }
             try {
-                $this->takeBack($relay, (string) $ulid, $remote, $record['was'][$ulid] ?? null);
+                if ($this->takeBack($relay, (string) $ulid, $remote, $record['slots'][$ulid] ?? 0, $record['was'][$ulid] ?? null)) {
+                    $back[] = $ulid;
+                } else {
+                    $kept[] = $ulid;
+                }
             } catch (Throwable $e) {
                 $left[$ulid] = $remote;
                 Log::error('social.batch_rollback_failed', ['post' => $ulid, 'error' => $e->getMessage()]);
             }
         }
 
+        // kept: moved or sent again by the owner, out already, or too close to its time.
+        Log::warning('social.batch_taken_back_late', ['user' => $this->userId, 'batch' => $this->batch, 'back' => $back, 'kept' => $kept, 'left' => array_keys($left)]);
         if ($left === []) {
             Cache::forget(self::key($this->batch));
-            Log::warning('social.batch_taken_back_late', ['user' => $this->userId, 'batch' => $this->batch, 'posts' => count($record['sent'])]);
 
             return;
         }
@@ -185,26 +210,69 @@ class TakeBackStalledBatch implements ShouldQueue
         ]);
     }
 
-    /** Read again under the lock every other send takes: nothing else moves it meanwhile. */
-    private function takeBack(SocialPostRelay $relay, string $ulid, ?string $remote, ?int $was): void
+    /** @param  list<string>  $ulids */
+    private function allIn(array $ulids): bool
+    {
+        return SocialPost::query()->where('user_id', $this->userId)->whereIn('ulid', $ulids)
+            ->whereIn('status', [SocialPostStatus::Scheduled, SocialPostStatus::Published])->count() === count($ulids);
+    }
+
+    /**
+     * The post the request was busy with when it died. Saved as sent, only not
+     * yet on the record: it goes on the record. Still a draft: its time goes
+     * back, and it is logged, as the relay may have it.
+     *
+     * @param  array{was: array<string, int|null>, slots: array<string, int>, sent: array<string, string|null>, sending: string|null, sending_at: int, taking_back: bool}  $record
+     * @return array{was: array<string, int|null>, slots: array<string, int>, sent: array<string, string|null>, sending: string|null, sending_at: int, taking_back: bool}
+     */
+    private function inFlight(array $record, string $ulid): array
+    {
+        $record['sending'] = null;
+        $post = SocialPost::query()->where('user_id', $this->userId)->where('ulid', $ulid)->first();
+        if ($post === null || $post->scheduled_at?->getTimestamp() !== $record['slots'][$ulid]) {
+            return $record;
+        }
+        if ($post->status === SocialPostStatus::Draft) {
+            Log::error('social.batch_in_flight', ['post' => $ulid, 'batch' => $this->batch]);
+            $post->update(['scheduled_at' => self::time($record['was'][$ulid] ?? null)]);
+        } elseif ($post->updated_at !== null && $post->updated_at->getTimestamp() <= $record['sending_at'] + self::OWN_SEND_SECONDS) {
+            $record['sent'][$ulid] = $post->provider_post_id;
+        }
+
+        return $record;
+    }
+
+    private static function time(?int $at): ?CarbonImmutable
+    {
+        return $at === null ? null : CarbonImmutable::createFromTimestamp($at, (string) config('app.timezone'));
+    }
+
+    /**
+     * Read again under the lock approvals and the held-post job take. True when it was taken back;
+     * false when it is no longer this batch's to take back.
+     */
+    private function takeBack(SocialPostRelay $relay, string $ulid, ?string $remote, int $slot, ?int $was): bool
     {
         $id = SocialPost::query()->where('user_id', $this->userId)->where('ulid', $ulid)->value('id');
         if ($id === null) {
-            return;
+            return false;
         }
-        Cache::lock("social-post:{$id}:approve", 60)->block(10, function () use ($relay, $id, $remote, $was): void {
+
+        return (bool) Cache::lock("social-post:{$id}:approve", 60)->block(10, function () use ($relay, $id, $remote, $slot, $was): bool {
             $post = SocialPost::query()->with('user')->find($id);
             if ($post === null || $post->status !== SocialPostStatus::Scheduled || $post->provider_post_id !== $remote
                 || ($remote === null && ! SocialPostRelay::horizonHeld($post))
-                || $post->scheduled_at === null || $post->scheduled_at->getTimestamp() < now()->getTimestamp() + self::TOO_LATE_SECONDS) {
-                return;
+                || $post->scheduled_at?->getTimestamp() !== $slot || $slot < now()->getTimestamp() + self::TOO_LATE_SECONDS) {
+                return false;
             }
             $relay->recall($post, 'Batch schedule taken back');
             $post->update([
                 'status' => SocialPostStatus::Draft,
-                'scheduled_at' => $was === null ? null : CarbonImmutable::createFromTimestamp($was, (string) config('app.timezone')),
+                'scheduled_at' => self::time($was),
                 'raw_payload' => null,
             ]);
+
+            return true;
         });
     }
 
@@ -215,10 +283,10 @@ class TakeBackStalledBatch implements ShouldQueue
         return "social-batch:{$batch}";
     }
 
-    /** @return array{was: array<string, int|null>, sent: array<string, string|null>, sending: string|null, taking_back: bool}|null */
+    /** @return array{was: array<string, int|null>, slots: array<string, int>, sent: array<string, string|null>, sending: string|null, sending_at: int, taking_back: bool}|null */
     private static function record(string $batch): ?array
     {
-        /** @var array{was: array<string, int|null>, sent: array<string, string|null>, sending: string|null, taking_back: bool}|null $record */
+        /** @var array{was: array<string, int|null>, slots: array<string, int>, sent: array<string, string|null>, sending: string|null, sending_at: int, taking_back: bool}|null $record */
         $record = Cache::get(self::key($batch));
 
         return $record;
@@ -233,7 +301,7 @@ class TakeBackStalledBatch implements ShouldQueue
     /**
      * Change the record, unless it is being taken back. False when it is (or is gone).
      *
-     * @param  \Closure(array{was: array<string, int|null>, sent: array<string, string|null>, sending: string|null, taking_back: bool}): array<string, mixed>  $change
+     * @param  \Closure(array{was: array<string, int|null>, slots: array<string, int>, sent: array<string, string|null>, sending: string|null, sending_at: int, taking_back: bool}): array<string, mixed>  $change
      */
     private static function edit(string $batch, \Closure $change): bool
     {

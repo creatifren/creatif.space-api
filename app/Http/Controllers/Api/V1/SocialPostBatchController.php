@@ -140,7 +140,9 @@ class SocialPostBatchController extends Controller
         // Recorded and queued before the first send, so nothing that happens
         // to this request can leave half a batch behind.
         $batch = (string) Str::ulid();
-        TakeBackStalledBatch::open($batch, $was->map(fn ($at) => $at?->getTimestamp())->all());
+        $wasAt = $was->map(fn ($at) => $at?->getTimestamp())->all();
+        $slots = $items->mapWithKeys(fn (array $item) => [$item['post_id'] => Carbon::parse($item['scheduled_at'])->getTimestamp()])->all();
+        TakeBackStalledBatch::open($batch, $wasAt, $slots);
         TakeBackStalledBatch::dispatch($batch, $user->id)->delay(now()->addSeconds(TakeBackStalledBatch::LOOK_AFTER_SECONDS));
         $began = microtime(true);
         foreach ($items as $item) {
@@ -168,7 +170,9 @@ class SocialPostBatchController extends Controller
                 if ($stuck === []) {
                     TakeBackStalledBatch::settle($batch);
                 } else {
-                    TakeBackStalledBatch::handOver($batch, $user->id, $stuck);
+                    TakeBackStalledBatch::handOver($batch, $user->id,
+                        collect($sent)->filter(fn (SocialPost $p) => in_array($p->ulid, $stuck, true))->mapWithKeys(fn (SocialPost $p) => [$p->ulid => $p->provider_post_id])->all(),
+                        $wasAt, $slots);
                 }
                 if ($byToken) {
                     CapTokenSends::release($user, $items->count());
@@ -212,6 +216,13 @@ class SocialPostBatchController extends Controller
         foreach (array_reverse($sent) as $post) {
             $alive();
             try {
+                // Already taken back, or sent again since: not this request's any more.
+                $now = SocialPost::query()->whereKey($post->id)->first(['id', 'status', 'provider_post_id']);
+                if ($now === null || $now->status !== SocialPostStatus::Scheduled || $now->provider_post_id !== $post->provider_post_id) {
+                    $back[] = $post->ulid;
+
+                    continue;
+                }
                 $relay->recall($post, 'Batch schedule taken back');
                 $post->update(['status' => SocialPostStatus::Draft, 'scheduled_at' => $was[$post->ulid] ?? null, 'raw_payload' => null]);
                 $back[] = $post->ulid;

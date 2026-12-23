@@ -229,13 +229,14 @@ it('runs once per Idempotency-Key: a repeated request replays, nothing is sent t
 /** A batch that died on the way: the first $done posts are at the relay and on the record, the next has only its time. */
 function sbStalled(User $user, array $posts, int $done): TakeBackStalledBatch
 {
-    TakeBackStalledBatch::open('01BATCH', collect($posts)->mapWithKeys(fn (SocialPost $p) => [$p->ulid => null])->all());
+    $slots = collect($posts)->values()->mapWithKeys(fn (SocialPost $p, int $i) => [$p->ulid => now()->addDays($i + 1)->startOfSecond()]);
+    TakeBackStalledBatch::open('01BATCH', $slots->map(fn () => null)->all(), $slots->map(fn ($at) => $at->getTimestamp())->all());
     foreach ($posts as $i => $post) {
         if ($i > $done) {
             break;
         }
         TakeBackStalledBatch::sending('01BATCH', $post->ulid);
-        $post->update(['scheduled_at' => now()->addDays($i + 1)->startOfSecond()]);
+        $post->update(['scheduled_at' => $slots[$post->ulid]]);
         if ($i < $done) {
             $post = $post->fresh(['user']);
             app(SocialPostRelay::class)->send($post);
@@ -292,6 +293,54 @@ it('never touches a post the owner scheduled again at the same time', function (
         ->and($posts[0]->fresh()->provider_post_id)->toBe($mine->provider_post_id);
 });
 
+it('leaves alone a post the owner moved, and a batch the owner completed by hand', function () {
+    sbRelay();
+    $user = sbUser();
+    $relay = app(SocialPostRelay::class);
+    $moved = [sbDraft($user), sbDraft($user), sbDraft($user)];
+    $job = sbStalled($user, $moved, done: 1);
+    // A move keeps the id at the relay.
+    $moved[0]->fresh()->update(['scheduled_at' => now()->addDays(8)]);
+    $this->travel(TakeBackStalledBatch::BEAT_SECONDS + 1)->seconds();
+    $job->handle($relay);
+    expect($moved[0]->fresh()->status->value)->toBe('scheduled');
+
+    $done = [sbDraft($user), sbDraft($user), sbDraft($user)];
+    $job = sbStalled($user, $done, done: 1);
+    foreach ([$done[1], $done[2]] as $post) {
+        $post->fresh()->update(['scheduled_at' => now()->addDays(4)]);
+        $relay->send($post->fresh(['user']));
+    }
+    $this->travel(TakeBackStalledBatch::BEAT_SECONDS + 1)->seconds();
+    $job->handle($relay);
+    foreach ($done as $post) {
+        expect($post->fresh()->status->value)->toBe('scheduled');
+    }
+});
+
+it('takes back the post that was sent but not yet on the record, and clears the time of one that never left', function () {
+    sbRelay();
+    $user = sbUser();
+    $relay = app(SocialPostRelay::class);
+    $posts = [sbDraft($user), sbDraft($user), sbDraft($user)];
+    $before = Credits::total($user);
+    $job = sbStalled($user, $posts, done: 1);
+    $relay->send($posts[1]->fresh(['user'])); // died right after this
+    $this->travel(TakeBackStalledBatch::BEAT_SECONDS + 1)->seconds();
+    $job->handle($relay);
+    foreach ($posts as $post) {
+        expect($post->fresh()->status->value)->toBe('draft')->and($post->fresh()->scheduled_at)->toBeNull();
+    }
+    expect(Credits::total($user))->toBe($before);
+
+    $next = [sbDraft($user), sbDraft($user), sbDraft($user)];
+    $job = sbStalled($user, $next, done: 1);
+    expect($next[1]->fresh()->scheduled_at)->not->toBeNull();
+    $this->travel(TakeBackStalledBatch::BEAT_SECONDS + 1)->seconds();
+    $job->handle($relay);
+    expect($next[1]->fresh()->scheduled_at)->toBeNull()->and($next[0]->fresh()->status->value)->toBe('draft');
+});
+
 it('leaves a whole batch alone, one that settled, and a post about to go out', function () {
     sbRelay();
     $user = sbUser();
@@ -322,7 +371,7 @@ it('stops a request the job gave up on', function () {
     sbStalled($user, $posts, done: 1);
     $this->travel(TakeBackStalledBatch::BEAT_SECONDS + 1)->seconds();
     Queue::fake([TakeBackStalledBatch::class]);
-    TakeBackStalledBatch::handOver('01BATCH', $user->id, [$posts[0]->ulid]);
+    TakeBackStalledBatch::handOver('01BATCH', $user->id, [$posts[0]->ulid => $posts[0]->fresh()->provider_post_id], [], []);
 
     expect(TakeBackStalledBatch::sending('01BATCH', $posts[1]->ulid))->toBeFalse()
         ->and(TakeBackStalledBatch::settle('01BATCH'))->toBeFalse();
