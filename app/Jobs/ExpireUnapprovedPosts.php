@@ -110,7 +110,7 @@ class ExpireUnapprovedPosts implements ShouldQueue
             ->map(fn (SocialApprovalLink $l) => [
                 'hours' => min($l->answerHours(), self::MAX_HOURS),
                 'accounts' => SharePlan::accountIds($l),
-                'since' => $l->created_at === null ? null : CarbonImmutable::instance($l->created_at),
+                'since' => $l->askingSince(),
                 'approver' => $l->clientLabel?->approver_name ?: ($l->approver_email === null ? null : explode('@', $l->approver_email)[0]),
             ])
             ->values()
@@ -121,7 +121,10 @@ class ExpireUnapprovedPosts implements ShouldQueue
         $approver = null;
         $since = null;
         foreach ($cache[$post->user_id] as $plan) {
-            if (array_intersect($accounts, $plan['accounts']) !== [] && $plan['hours'] >= $hours) {
+            if (array_intersect($accounts, $plan['accounts']) !== [] && (
+                // Two plans just as strict: whoever could answer last still gets their time.
+                $plan['hours'] > $hours || ($plan['hours'] === $hours && ($since === null || ($plan['since'] !== null && $plan['since']->greaterThan($since))))
+            )) {
                 $hours = $plan['hours'];
                 $approver = $plan['approver'];
                 $since = $plan['since'];

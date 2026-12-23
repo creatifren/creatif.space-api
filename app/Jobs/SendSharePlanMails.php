@@ -6,6 +6,7 @@ use App\Casts\UtcDateTime;
 use App\Enums\SocialPostApproval;
 use App\Enums\SocialPostStatus;
 use App\Enums\UserStatus;
+use App\Models\SocialApprovalDecision;
 use App\Models\SocialApprovalLink;
 use App\Models\SocialPost;
 use App\Notifications\SharePlanDeadlineReminder;
@@ -35,6 +36,7 @@ use Throwable;
  *   history), GROUP_MINUTES after the first of them so posts added together
  *   come in one email; at most MAX_PER_DAY a day, the rest wait for the next
  *   (a post that needs an answer within a day does not wait).
+ *   A post they took their own answer back on is not news to them.
  * - Deadline reminder: one per post, about a day before its answer
  *   deadline (ApprovalDeadline), not for a post they were asked about within
  *   that day (the email above just told them); off when the owner turned
@@ -57,6 +59,9 @@ class SendSharePlanMails implements ShouldQueue
     public const MAX_PER_DAY = 6;
 
     public const REMIND_HOURS = 24;
+
+    /** The reminder for a post they took their own answer back on within that day. */
+    public const REMIND_AGAIN_HOURS = 6;
 
     private const BATCH = 200;
 
@@ -92,7 +97,7 @@ class SendSharePlanMails implements ShouldQueue
         }
 
         $waiting = $this->waiting($link);
-        $since = $link->created_at === null ? null : CarbonImmutable::instance($link->created_at);
+        $since = $link->askingSince();
         $asked = ApprovalDeadline::askedAt($waiting);
         $hours = $link->answerHours();
         $deadline = fn (SocialPost $p): CarbonImmutable => ApprovalDeadline::for($p, $hours, ApprovalDeadline::later($asked[$p->id] ?? null, $since));
@@ -108,9 +113,13 @@ class SendSharePlanMails implements ShouldQueue
             || CarbonImmutable::instance($p->scheduled_at)->lte($now->addMinutes(self::URGENT_MINUTES)));
         $soonest = fn (Collection $posts): CarbonImmutable => $posts->map($deadline)->sortBy(fn (CarbonImmutable $d) => $d->getTimestamp())->first();
 
-        // 1. Invite, once.
-        if ($link->reminded_at === null) {
-            if (! $ready($waiting)) {
+        // Waiting again only because they took their own yes (or request) back.
+        $own = $this->takenBack($email, $waiting, $asked);
+        $news = $waiting->reject(fn (SocialPost $p) => isset($own[$p->id]))->values();
+
+        // 1. Invite, once. (Nothing new for them: only the reminder below.)
+        if ($link->reminded_at === null && $news->isNotEmpty()) {
+            if (! $ready($news)) {
                 return;
             }
             $claimed = SocialApprovalLink::query()->whereKey($link->id)->whereNull('reminded_at')
@@ -134,7 +143,7 @@ class SendSharePlanMails implements ShouldQueue
             ->distinct()
             ->pluck('social_post_id')
             ->all();
-        $new = $waiting->filter(fn (SocialPost $p) => in_array($p->id, $newIds) || $urgent($p));
+        $new = $news->filter(fn (SocialPost $p) => in_array($p->id, $newIds) || $urgent($p));
         if ($new->isNotEmpty() && $ready($new) && ($new->contains($urgent) || self::underDailyCap($link, $now))) {
             $claimed = SocialApprovalLink::query()->whereKey($link->id)
                 ->where(fn ($q) => $last === null ? $q->whereNull('last_reminded_at') : $q->where('last_reminded_at', $link->getRawOriginal('last_reminded_at')))
@@ -149,21 +158,59 @@ class SendSharePlanMails implements ShouldQueue
         if (($link->user->social_settings['remind_approver'] ?? true) === false) {
             return;
         }
-        $invited = CarbonImmutable::instance($link->reminded_at);
-        $due = $waiting->filter(function (SocialPost $p) use ($deadline, $asked, $invited, $now) {
+        $invited = $link->reminded_at === null ? null : CarbonImmutable::instance($link->reminded_at);
+        $due = $waiting->filter(function (SocialPost $p) use ($deadline, $asked, $invited, $now, $own) {
             $d = $deadline($p);
             // Told within that day already: by the invite, or by the email about new posts.
             $day = $d->subHours(self::REMIND_HOURS);
-            if ($invited->isAfter($day) || (isset($asked[$p->id]) && $asked[$p->id]->isAfter($day))) {
+            // Taken back by themselves within that day: no email then, so one
+            // closer to the deadline, unless even that is what they just did.
+            if (isset($own[$p->id], $asked[$p->id]) && $asked[$p->id]->isAfter($day)) {
+                $late = $d->subHours(self::REMIND_AGAIN_HOURS);
+
+                return $asked[$p->id]->lte($late) && $now->gte($late) && $d->isAfter($now);
+            }
+            if (($invited !== null && $invited->isAfter($day)) || (isset($asked[$p->id]) && $asked[$p->id]->isAfter($day))) {
                 return false;
             }
 
             return $d->isAfter($now) && $d->lte($now->addHours(self::REMIND_HOURS));
-        })->filter(fn (SocialPost $p) => Cache::add('share-plan-remind:'.$p->id.':'.$deadline($p)->getTimestamp(), 1, now()->addDays(9)))->values();
+        })->filter(fn (SocialPost $p) => Cache::add(
+            // The late one after a take-back is its own reminder: the first may have gone out before they approved.
+            'share-plan-remind:'.(isset($own[$p->id], $asked[$p->id]) && $asked[$p->id]->isAfter($deadline($p)->subHours(self::REMIND_HOURS)) ? 'again:' : '').$p->id.':'.$deadline($p)->getTimestamp(), 1, now()->addDays(9)))->values();
 
         if ($due->isNotEmpty()) {
             Notification::route('mail', $email)->notify(new SharePlanDeadlineReminder($link, $due->all(), $soonest($due)));
         }
+    }
+
+    /**
+     * Posts waiting since the approver took their own answer back, and not
+     * sent again or moved by the owner after that.
+     *
+     * @param  Collection<int, SocialPost>  $waiting
+     * @param  array<int, CarbonImmutable>  $asked
+     * @return array<int, true> by post id
+     */
+    private function takenBack(string $email, Collection $waiting, array $asked): array
+    {
+        $own = [];
+        SocialApprovalDecision::query()->toBase()
+            ->whereIn('social_post_id', $waiting->pluck('id'))
+            ->where('decision', SocialApprovalDecision::RETRACTED)
+            ->where('approver_email', $email)
+            ->groupBy('social_post_id')
+            ->selectRaw('social_post_id, max(created_at) as at')
+            ->get()
+            ->each(function (object $row) use (&$own, $asked): void {
+                $at = $asked[(int) $row->social_post_id] ?? null;
+                // Taking it back writes the version first, then the decision.
+                if ($at === null || CarbonImmutable::parse((string) $row->at)->gte($at)) {
+                    $own[(int) $row->social_post_id] = true;
+                }
+            });
+
+        return $own;
     }
 
     /**

@@ -59,6 +59,19 @@ class SocialApprovalLink extends Model implements WorkspaceOwned
 
     protected $fillable = ['user_id', 'token', 'title', 'client_name', 'client_label_id', 'views', 'visibility', 'replaced_by_id', 'approver_email', 'approver_bound_at', 'opened_at', 'scope_from', 'scope_to', 'scope_timezone', 'scope_starts_at', 'scope_ends_at', 'scope_account_ids', 'kind', 'slug', 'answer_hours', 'reminders_enabled', 'reminded_at', 'calendar_version', 'calendar_disabled_at', 'expires_at', 'extended_at', 'last_reminded_at', 'revoked_at'];
 
+    /**
+     * Since when somebody could answer on this Share plan: its start, or the
+     * moment its approver was filled in or replaced (SharePlan::sync). A post
+     * that waited longer than that is short notice for them (ApprovalDeadline).
+     */
+    public function askingSince(): ?CarbonImmutable
+    {
+        $made = $this->created_at === null ? null : CarbonImmutable::instance($this->created_at);
+        $named = $this->approver_bound_at === null ? null : CarbonImmutable::instance($this->approver_bound_at);
+
+        return $named !== null && ($made === null || $named->greaterThan($made)) ? $named : $made;
+    }
+
     public function expired(): bool
     {
         return $this->expires_at !== null && $this->expires_at->isPast();

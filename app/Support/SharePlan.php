@@ -128,7 +128,10 @@ final class SharePlan
             return $target->approver_email;
         }
 
-        return $target->clientLabels()->whereNotNull('approver_email')->orderBy('client_labels.id')->value('approver_email');
+        return $target->clientLabels()->whereNotNull('approver_email')
+            // The sample client's made-up approver never gets a real account's plan.
+            ->when(! ($target->getAttributes()['is_demo'] ?? false), fn ($q) => $q->where('client_labels.is_demo', false))
+            ->orderBy('client_labels.id')->value('approver_email');
     }
 
     /**
@@ -141,11 +144,46 @@ final class SharePlan
             return;
         }
         $isLabel = $target instanceof ClientLabel;
+        $email = self::approverEmail($target);
+        if ($email !== $link->approver_email) {
+            // Someone else approves from now on (or somebody at last): asked
+            // from this moment (askingSince), and invited like on a new link.
+            $link->forceFill([
+                'approver_bound_at' => $email === null ? null : now(),
+                'reminded_at' => null,
+                'last_reminded_at' => null,
+                'opened_at' => null,
+            ]);
+        }
         $link->forceFill([
             'slug' => $isLabel ? $target->slug : $target->share_slug,
-            'approver_email' => self::approverEmail($target),
+            'approver_email' => $email,
             'client_name' => $isLabel ? $target->name : $link->client_name,
         ])->save();
+    }
+
+    /**
+     * A label changed: its own link, and the links its accounts have by
+     * themselves (their approver is the label's).
+     *
+     * An account link keeps an approver this label never gave it (the first
+     * person who decided on an open link): it is only replaced, not emptied.
+     *
+     * @param  list<int>  $alsoAccounts  accounts that were on it until now
+     * @param  string|null  $before  the label's approver until now
+     */
+    public static function syncLabel(ClientLabel $label, array $alsoAccounts = [], ?string $before = null): void
+    {
+        self::sync($label);
+        $ids = array_unique([...$alsoAccounts, ...$label->accounts()->pluck('social_accounts.id')->all()]);
+        SocialAccount::query()->where('user_id', $label->user_id)->whereIn('id', $ids)->get()
+            ->each(function (SocialAccount $account) use ($label, $before): void {
+                $has = self::existing($account)?->approver_email;
+                if ($has !== null && self::approverEmail($account) === null && ! in_array($has, [$before, $label->approver_email], true)) {
+                    return;
+                }
+                self::sync($account);
+            });
     }
 
     /** Ask for approval on this link? (off = view only) */
