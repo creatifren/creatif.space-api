@@ -205,6 +205,24 @@ export const schedulePosts = defineTool({
         not_found: ['not_found', 'Take draft ids from list_posts with status "draft", then call again.'],
       };
       const mapped = typeof code === 'string' ? MAP[code] : undefined;
+      // A post that did not come back yet: "nothing was scheduled" would be untrue. The API keeps taking it back.
+      if (code === 'batch_failed' && Array.isArray(details.rollback_failed) && details.rollback_failed.length) {
+        throw new ToolError(
+          'batch_failed',
+          String(message ?? 'One post was refused; the batch is still being taken back.'),
+          'Tell the user the batch is being taken back and that details.rollback_failed can still show as scheduled for some minutes. Check them with get_post before scheduling anything again.',
+          details,
+        );
+      }
+      // One went out or was changed by the user meanwhile: not "nothing" either.
+      if (code === 'batch_failed' && Array.isArray(details.kept) && details.kept.length) {
+        throw new ToolError(
+          'batch_failed',
+          String(message ?? 'One post was refused; the others were taken back, except some that changed meanwhile.'),
+          'Tell the user which posts in details.kept were left as they are. Check them with get_post before scheduling anything again.',
+          details,
+        );
+      }
       if (mapped) throw new ToolError(mapped[0], String(message ?? 'Nothing was scheduled.'), mapped[1], details);
       throw e;
     }
