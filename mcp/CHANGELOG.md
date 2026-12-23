@@ -7,6 +7,12 @@ Versions of the remote MCP server at `https://mcp.creatif.space/mcp`
 
 ## Unreleased
 
+`schedule_posts` (23 Dec 2026): a batch whose request dies halfway is taken back by the API within about 15 minutes, Credits included. `batch_failed` with `details.rollback_failed` says some posts are still being taken back instead of "nothing was scheduled".
+
+Analytics delivery (23 Dec 2026): an event that cannot be delivered is tried once more and then logged (name and reason only); a far host gets 2.5 s to connect instead of Node's 250 ms. No tool changes.
+
+Words follow the app (QA-11, 23 Dec 2026): the server instructions no longer list Galleries and Engage, and name `get_share_plan_link`; `get_credits.features` leaves out what is parked in the app (`spaces`, `ai_caption`, `ai_reply_suggestions`, `comment_to_dm`). All tools still work.
+
 v1.32 (20 Dec 2026, API #335):
 
 72 tools (was 67).

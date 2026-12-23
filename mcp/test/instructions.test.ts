@@ -9,7 +9,7 @@ import { startApp, TOKEN_FULL } from './helpers.js';
  * The snapshot pins the exact text; update it on purpose (vitest -u).
  */
 
-const GROUPS = ['Posts', 'Approvals', 'Media', 'Channels', 'Insight', 'Spaces', 'Credits', 'Engage'];
+const GROUPS = ['Posts', 'Approvals', 'Media', 'Channels', 'Insight', 'Credits'];
 
 let app: Awaited<ReturnType<typeof startApp>> | undefined;
 afterEach(async () => {
@@ -34,6 +34,10 @@ describe('server instructions', () => {
 
   it('list every tool group', () => {
     for (const g of GROUPS) expect(INSTRUCTIONS, g).toMatch(new RegExp(`\\b${g}: `));
+  });
+
+  it('do not lead with what is parked in the app since v1.32 (Galleries, Engage)', () => {
+    expect(INSTRUCTIONS).not.toMatch(/\b(?:Spaces|Galleries|Engage): /);
   });
 
   it('keep the three rules', () => {

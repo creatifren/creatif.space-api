@@ -381,12 +381,20 @@ export function renewal(resetsAt: string | undefined, now: number = Date.now()) 
   return { resets_at: resetsAt, days_until: Math.max(0, Math.ceil((at - now) / 86_400_000)) };
 }
 
+/** Parked in the app since v1.32 (20 Dec 2026): naming them as plan features sends people looking for them. */
+const PARKED_FEATURES = ['spaces', 'ai_caption', 'ai_reply_suggestions', 'comment_to_dm'];
+
+function currentFeatures(features: unknown): unknown {
+  if (features === null || typeof features !== 'object' || Array.isArray(features)) return features;
+  return Object.fromEntries(Object.entries(features).filter(([name]) => !PARKED_FEATURES.includes(name)));
+}
+
 export const getCredits = defineTool({
   name: 'get_credits',
   title: 'Get plan, limits and Credits',
   description: describeTool({
     does: "Gets the workspace’s creatif.space plan, its limits and its Credits — everything that decides what can be sent.",
-    when: "before schedule_post or publish_post when the user asks what they can afford or why something was refused. It returns, as set on the plan: plan name; this month’s posts vs the plan’s monthly figure; connected channels used vs allowed; scheduling (days ahead allowed, queued posts — scheduled or waiting for approval — used vs allowed); approval clients used vs allowed; features (approval links, analytics, the app’s Improve with AI / Add hashtags, Spaces…); Credits (Monthly, when they reset, Top-up balance, total, committed to scheduled posts); the Credits each send uses, by platform; this month’s Credit spend by action (publish, reply, ai); and the days until the Monthly Credits renew.",
+    when: "before schedule_post or publish_post when the user asks what they can afford or why something was refused. It returns, as set on the plan: plan name; this month’s posts vs the plan’s monthly figure; connected channels used vs allowed; scheduling (days ahead allowed, queued posts — scheduled or waiting for approval — used vs allowed); approval clients used vs allowed; features (approval links, analytics, Insight, alt text…); Credits (Monthly, when they reset, Top-up balance, total, committed to scheduled posts); the Credits each send uses, by platform; this month’s Credit spend by action (publish, reply, ai); and the days until the Monthly Credits renew.",
     example: "get_credits {} → { plan: { key: \"free\" }, credits: { monthly, topup, resets_at, committed }, price_per_send, scheduling, approval_clients, spend: { since, by_action: { publish, reply, ai }, total }, renewal: { resets_at, days_until } }",
     rules: "Every plan can use this server: sending spends Credits. Some plans schedule up to 7 days ahead, hold up to 10 queued posts and have approval links for one client; others schedule up to 180 days ahead (scheduling.window_days); null means no limit.",
     errors: [
@@ -411,7 +419,7 @@ export const getCredits = defineTool({
       connected_accounts: limits.connected_accounts,
       scheduling: limits.scheduling,
       approval_clients: limits.approval_clients,
-      features: limits.features,
+      features: currentFeatures(limits.features),
       urls: limits.urls,
       spend: spendThisMonth(limits.spend as SpendBlock | undefined),
       renewal: renewal((limits.credits as { resets_at?: string } | undefined)?.resets_at),
