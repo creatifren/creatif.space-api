@@ -320,3 +320,28 @@ it('invites the new approver when the client’s approver is replaced', function
     (new SendSharePlanMails)->handle();
     Notification::assertSentOnDemandTimes(SharePlanInvite::class, 2);
 });
+
+it('still reminds an approver who took their approval back within the last day, close to the deadline', function () {
+    $this->travelTo(now()->startOfHour());
+    [$owner, $label, $account] = v132mOwner();
+    $link = SharePlan::linkFor($label);
+    $dita = User::factory()->create(['email' => 'dita@kopisenja.test']);
+    $post = v132mPost($owner, $account, ['scheduled_at' => now()->addHours(100)]);
+    $this->travel(16)->minutes();
+    (new SendSharePlanMails)->handle(); // the invite
+
+    // Answer due 24 h before its time; taken back 16 h before that (40 h before its time).
+    $post->fresh()->update(['approval' => 'approved', 'approval_by' => 'Dita']);
+    $this->travelTo($post->fresh()->scheduled_at->subHours(40));
+    $this->actingAs($dita, 'web')->postJson("/api/v1/a/{$link->token}/posts/{$post->ulid}/retract")->assertOk();
+    $deadline = App\Support\ApprovalDeadline::for($post->fresh(), 24, now()->toImmutable());
+    $this->travelTo($deadline->subHours(7));
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanDeadlineReminder::class, 0);
+
+    $this->travelTo($deadline->subHours(5));
+    (new SendSharePlanMails)->handle();
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanDeadlineReminder::class, 1);
+    Notification::assertSentOnDemandTimes(SharePlanDigest::class, 0);
+});

@@ -121,7 +121,10 @@ class ExpireUnapprovedPosts implements ShouldQueue
         $approver = null;
         $since = null;
         foreach ($cache[$post->user_id] as $plan) {
-            if (array_intersect($accounts, $plan['accounts']) !== [] && $plan['hours'] >= $hours) {
+            if (array_intersect($accounts, $plan['accounts']) !== [] && (
+                // Two plans just as strict: whoever could answer last still gets their time.
+                $plan['hours'] > $hours || ($plan['hours'] === $hours && ($since === null || ($plan['since'] !== null && $plan['since']->greaterThan($since))))
+            )) {
                 $hours = $plan['hours'];
                 $approver = $plan['approver'];
                 $since = $plan['since'];

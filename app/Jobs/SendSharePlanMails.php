@@ -60,6 +60,9 @@ class SendSharePlanMails implements ShouldQueue
 
     public const REMIND_HOURS = 24;
 
+    /** The reminder for a post they took their own answer back on within that day. */
+    public const REMIND_AGAIN_HOURS = 6;
+
     private const BATCH = 200;
 
     public int $tries = 1;
@@ -114,9 +117,9 @@ class SendSharePlanMails implements ShouldQueue
         $own = $this->takenBack($email, $waiting, $asked);
         $news = $waiting->reject(fn (SocialPost $p) => isset($own[$p->id]))->values();
 
-        // 1. Invite, once.
-        if ($link->reminded_at === null) {
-            if ($news->isEmpty() || ! $ready($news)) {
+        // 1. Invite, once. (Nothing new for them: only the reminder below.)
+        if ($link->reminded_at === null && $news->isNotEmpty()) {
+            if (! $ready($news)) {
                 return;
             }
             $claimed = SocialApprovalLink::query()->whereKey($link->id)->whereNull('reminded_at')
@@ -155,12 +158,19 @@ class SendSharePlanMails implements ShouldQueue
         if (($link->user->social_settings['remind_approver'] ?? true) === false) {
             return;
         }
-        $invited = CarbonImmutable::instance($link->reminded_at);
-        $due = $waiting->filter(function (SocialPost $p) use ($deadline, $asked, $invited, $now) {
+        $invited = $link->reminded_at === null ? null : CarbonImmutable::instance($link->reminded_at);
+        $due = $waiting->filter(function (SocialPost $p) use ($deadline, $asked, $invited, $now, $own) {
             $d = $deadline($p);
             // Told within that day already: by the invite, or by the email about new posts.
             $day = $d->subHours(self::REMIND_HOURS);
-            if ($invited->isAfter($day) || (isset($asked[$p->id]) && $asked[$p->id]->isAfter($day))) {
+            // Taken back by themselves within that day: no email then, so one
+            // closer to the deadline, unless even that is what they just did.
+            if (isset($own[$p->id], $asked[$p->id]) && $asked[$p->id]->isAfter($day)) {
+                $late = $d->subHours(self::REMIND_AGAIN_HOURS);
+
+                return $asked[$p->id]->lte($late) && $now->gte($late) && $d->isAfter($now);
+            }
+            if (($invited !== null && $invited->isAfter($day)) || (isset($asked[$p->id]) && $asked[$p->id]->isAfter($day))) {
                 return false;
             }
 

@@ -128,7 +128,10 @@ final class SharePlan
             return $target->approver_email;
         }
 
-        return $target->clientLabels()->whereNotNull('approver_email')->orderBy('client_labels.id')->value('approver_email');
+        return $target->clientLabels()->whereNotNull('approver_email')
+            // The sample client's made-up approver never gets a real account's plan.
+            ->when(! ($target->getAttributes()['is_demo'] ?? false), fn ($q) => $q->where('client_labels.is_demo', false))
+            ->orderBy('client_labels.id')->value('approver_email');
     }
 
     /**
@@ -149,6 +152,7 @@ final class SharePlan
                 'approver_bound_at' => $email === null ? null : now(),
                 'reminded_at' => null,
                 'last_reminded_at' => null,
+                'opened_at' => null,
             ]);
         }
         $link->forceFill([

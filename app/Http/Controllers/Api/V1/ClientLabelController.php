@@ -94,6 +94,7 @@ class ClientLabelController extends Controller
             $fields['reply_style'] = \App\Support\ReplyStyle::clean($validated['reply_style']);
         }
         $clientLabel->update($fields);
+        $approverChanged = $clientLabel->wasChanged('approver_email');
         $accountsBefore = $clientLabel->accounts()->pluck('social_accounts.id')->all();
         if (array_key_exists('caption_style', $validated)) {
             \App\Support\CaptionStyle::setForClient($clientLabel, \App\Support\CaptionStyle::clean($validated['caption_style']));
@@ -105,7 +106,11 @@ class ClientLabelController extends Controller
         }
         // v1.32: the Share plan link follows its label's approver, and so do
         // the links of the accounts on it (and of those just taken off).
-        \App\Support\SharePlan::syncLabel($clientLabel, $accountsBefore);
+        if ($approverChanged || array_key_exists('account_ids', $validated)) {
+            \App\Support\SharePlan::syncLabel($clientLabel, $accountsBefore);
+        } else {
+            \App\Support\SharePlan::sync($clientLabel);
+        }
 
         return response()->json(['data' => $this->labelArray($request, $clientLabel->load('accounts:id,ulid,platform,username'))]);
     }
