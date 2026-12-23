@@ -28,7 +28,7 @@ class StaffSeeder extends Seeder
                     'email_verified_at' => now(),
                 ]);
             $owner->save();
-            $this->command?->warn("Staff account owner@creatif.space, password (shown once): {$password}");
+            $this->command->warn("Staff account owner@creatif.space, password (shown once): {$password}");
         }
 
         $owner->assignRole('owner');
