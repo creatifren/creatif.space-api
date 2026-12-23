@@ -1,8 +1,14 @@
+import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import { analyticsFrom } from './analytics.js';
 import { CachedIntrospector, HttpIntrospector, StubIntrospector } from './auth/introspection.js';
 import { loadConfig } from './config.js';
 import { TokenRateLimiter } from './rateLimit.js';
 import { createApp } from './server.js';
+
+// Node gives each address of a host 250 ms to connect, then drops it for the
+// next one. From our server a far host (PostHog, US) can need longer than
+// that, and then every address fails (found at Loyal Digicard, 23 Dec 2026).
+setDefaultAutoSelectFamilyAttemptTimeout(2_500);
 
 const config = loadConfig();
 

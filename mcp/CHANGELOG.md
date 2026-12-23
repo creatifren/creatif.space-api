@@ -7,6 +7,8 @@ Versions of the remote MCP server at `https://mcp.creatif.space/mcp`
 
 ## Unreleased
 
+Analytics delivery (23 Dec 2026): an event that cannot be delivered is tried once more and then logged (name and reason only); a far host gets 2.5 s to connect instead of Node's 250 ms. No tool changes.
+
 v1.32 (20 Dec 2026, API #335):
 
 72 tools (was 67).
