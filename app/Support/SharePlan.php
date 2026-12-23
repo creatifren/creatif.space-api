@@ -186,6 +186,41 @@ final class SharePlan
             });
     }
 
+    /**
+     * A client is removed: its approver loses access (Rizal, 24 Dec 2026).
+     *
+     * The label's own link ends. A link of one of its accounts that this
+     * approver had is replaced by a new one, not just emptied: the old token
+     * may be in their browser, and an emptied link belongs to the first
+     * person who decides on it. Same address and answer time, for the
+     * approver of another client on the account, or nobody yet.
+     */
+    public static function removeLabel(ClientLabel $label): void
+    {
+        DB::transaction(function () use ($label): void {
+            $email = $label->approver_email;
+            $accounts = SocialAccount::query()->where('user_id', $label->user_id)
+                ->whereIn('id', $label->accounts()->pluck('social_accounts.id'))->get();
+
+            SocialApprovalLink::query()->where('client_label_id', $label->id)
+                ->where('kind', SocialApprovalLink::KIND_LABEL)->whereNull('revoked_at')
+                ->update(['revoked_at' => now()]);
+            $label->delete();
+
+            if ($email === null) {
+                return;
+            }
+            foreach ($accounts as $account) {
+                $link = self::existing($account);
+                if ($link === null || $link->approver_email !== $email || self::approverEmail($account) === $email) {
+                    continue;
+                }
+                $link->forceFill(['revoked_at' => now()])->save();
+                self::linkFor($account)->forceFill(['answer_hours' => $link->answer_hours])->save();
+            }
+        });
+    }
+
     /** Ask for approval on this link? (off = view only) */
     public static function asks(SocialApprovalLink $link): bool
     {

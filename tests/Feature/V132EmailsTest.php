@@ -387,3 +387,52 @@ it('does not empty the approver an account link got by itself', function () {
     $this->actingAs($owner)->patchJson("/api/v1/client-labels/{$label->ulid}", ['approver_email' => null])->assertOk();
     expect($link->fresh()->approver_email)->toBeNull();
 });
+
+it('takes the approver off the account links when their client is removed', function () {
+    $owner = User::factory()->create();
+    Handle::factory()->for($owner)->create(['name' => 'rizal']);
+    $account = SocialAccount::factory()->for($owner)->create(['username' => 'kopisenja']);
+    $dita = User::factory()->create(['email' => 'dita@kopisenja.test']);
+    $id = $this->actingAs($owner)->postJson('/api/v1/client-labels', [
+        'name' => 'Kopi Senja', 'approver_email' => 'dita@kopisenja.test', 'account_ids' => [$account->ulid],
+    ])->assertCreated()->json('data.id');
+    $labelLink = SharePlan::linkFor($owner->clientLabels()->firstOrFail());
+    $link = SharePlan::linkFor($account);
+    $link->forceFill(['answer_hours' => 6])->save();
+    $url = "/api/v1/share/rizal/{$link->slug}";
+    $this->actingAs($dita, 'web')->getJson($url)->assertOk();
+
+    $this->actingAs($owner)->deleteJson("/api/v1/client-labels/{$id}")->assertNoContent();
+
+    $new = SharePlan::existing($account);
+    expect($labelLink->fresh()->revoked_at)->not->toBeNull()
+        ->and($link->fresh()->revoked_at)->not->toBeNull()
+        ->and($new->id)->not->toBe($link->id)
+        ->and($new->token)->not->toBe($link->token)
+        ->and($new->slug)->toBe($link->slug)
+        ->and($new->answer_hours)->toBe(6)
+        ->and($new->approver_email)->toBeNull();
+    $this->actingAs($dita, 'web')->getJson($url)->assertForbidden();
+});
+
+it('hands the account link to the other client on it, and leaves it when the approver is the same or was never theirs', function () {
+    $owner = User::factory()->create();
+    Handle::factory()->for($owner)->create(['name' => 'rizal']);
+    [$one, $two, $three] = SocialAccount::factory()->for($owner)->count(3)->create()->all();
+    $make = fn (string $name, ?string $email, array $accounts) => $this->actingAs($owner)->postJson('/api/v1/client-labels', [
+        'name' => $name, 'approver_email' => $email, 'account_ids' => array_map(fn (SocialAccount $a) => $a->ulid, $accounts),
+    ])->assertCreated()->json('data.id');
+    $first = $make('First', 'dita@first.test', [$one, $two, $three]);
+    $make('Second', 'budi@second.test', [$one]);
+    $make('Third', 'dita@first.test', [$two]);
+    $links = array_map(fn (SocialAccount $a) => SharePlan::linkFor($a), [$one, $two, $three]);
+    $links[2]->forceFill(['approver_email' => 'someone@else.test'])->save();
+
+    $this->actingAs($owner)->deleteJson("/api/v1/client-labels/{$first}")->assertNoContent();
+
+    expect(SharePlan::existing($one)->approver_email)->toBe('budi@second.test')
+        ->and(SharePlan::existing($one)->token)->not->toBe($links[0]->token)
+        ->and(SharePlan::existing($two)->id)->toBe($links[1]->id)
+        ->and(SharePlan::existing($two)->approver_email)->toBe('dita@first.test')
+        ->and(SharePlan::existing($three)->id)->toBe($links[2]->id);
+});

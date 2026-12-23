@@ -117,14 +117,15 @@ class ClientLabelController extends Controller
     }
 
     /**
-     * Removing a client removes the label only: its accounts, posts and
-     * approval links stay (links keep their client_name).
+     * Removing a client keeps its accounts, posts and older approval links
+     * (they keep their client_name). Its Share plan ends, and its approver
+     * loses the links of its accounts (SharePlan::removeLabel).
      */
     public function destroy(ClientLabel $clientLabel): JsonResponse
     {
         Gate::allowIf(fn ($user) => $clientLabel->user_id === $user->id);
+        \App\Support\SharePlan::removeLabel($clientLabel);
         ClientBadges::flush();
-        $clientLabel->delete();
 
         return response()->json(null, 204);
     }
