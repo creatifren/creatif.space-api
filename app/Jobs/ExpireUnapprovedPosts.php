@@ -71,14 +71,11 @@ class ExpireUnapprovedPosts implements ShouldQueue
 
             // An approval under way holds this lock while the relay answers:
             // left alone, the next run sees what it became.
-            $changed = 0;
-            Cache::lock("social-post:{$post->id}:approve", 30)->get(function () use ($post, $held, &$changed): void {
-                $changed = SocialPost::query()->whereKey($post->id)
-                    ->where('status', SocialPostStatus::Scheduled->value)
-                    ->whereIn('approval', $held)
-                    ->whereNull('provider_post_id')
-                    ->update(['status' => SocialPostStatus::Failed->value, 'fail_reason' => self::REASON]);
-            });
+            $changed = Cache::lock("social-post:{$post->id}:approve", 30)->get(fn (): int => SocialPost::query()->whereKey($post->id)
+                ->where('status', SocialPostStatus::Scheduled->value)
+                ->whereIn('approval', $held)
+                ->whereNull('provider_post_id')
+                ->update(['status' => SocialPostStatus::Failed->value, 'fail_reason' => self::REASON]));
             if ($changed !== 1) {
                 continue;
             }
