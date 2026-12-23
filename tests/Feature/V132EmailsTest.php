@@ -111,6 +111,7 @@ it('sends at most six new-post emails a day; the rest come with the next', funct
         v132mPost($owner, $account, ['scheduled_at' => now()->addDays(5)]);
         $this->travel(20)->minutes();
         (new SendSharePlanMails)->handle(); // the first one is the invite
+        $this->travel(1)->minutes();
     }
     Notification::assertSentOnDemandTimes(SharePlanDigest::class, 6);
 
@@ -158,6 +159,7 @@ it('lets a post due tonight past the daily cap', function () {
         v132mPost($owner, $account, ['scheduled_at' => now()->addDays(5)]);
         $this->travel(20)->minutes();
         (new SendSharePlanMails)->handle();
+        $this->travel(1)->minutes();
     }
     Notification::assertSentOnDemandTimes(SharePlanDigest::class, 6);
 
