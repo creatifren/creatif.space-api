@@ -110,7 +110,7 @@ class ExpireUnapprovedPosts implements ShouldQueue
             ->map(fn (SocialApprovalLink $l) => [
                 'hours' => min($l->answerHours(), self::MAX_HOURS),
                 'accounts' => SharePlan::accountIds($l),
-                'since' => $l->created_at === null ? null : CarbonImmutable::instance($l->created_at),
+                'since' => $l->askingSince(),
                 'approver' => $l->clientLabel?->approver_name ?: ($l->approver_email === null ? null : explode('@', $l->approver_email)[0]),
             ])
             ->values()

@@ -141,11 +141,35 @@ final class SharePlan
             return;
         }
         $isLabel = $target instanceof ClientLabel;
+        $email = self::approverEmail($target);
+        if ($email !== $link->approver_email) {
+            // Someone else approves from now on (or somebody at last): asked
+            // from this moment (askingSince), and invited like on a new link.
+            $link->forceFill([
+                'approver_bound_at' => $email === null ? null : now(),
+                'reminded_at' => null,
+                'last_reminded_at' => null,
+            ]);
+        }
         $link->forceFill([
             'slug' => $isLabel ? $target->slug : $target->share_slug,
-            'approver_email' => self::approverEmail($target),
+            'approver_email' => $email,
             'client_name' => $isLabel ? $target->name : $link->client_name,
         ])->save();
+    }
+
+    /**
+     * A label changed: its own link, and the links its accounts have by
+     * themselves (their approver is the label's).
+     *
+     * @param  list<int>  $alsoAccounts  accounts that were on it until now
+     */
+    public static function syncLabel(ClientLabel $label, array $alsoAccounts = []): void
+    {
+        self::sync($label);
+        $ids = array_unique([...$alsoAccounts, ...$label->accounts()->pluck('social_accounts.id')->all()]);
+        SocialAccount::query()->where('user_id', $label->user_id)->whereIn('id', $ids)->get()
+            ->each(fn (SocialAccount $account) => self::sync($account));
     }
 
     /** Ask for approval on this link? (off = view only) */

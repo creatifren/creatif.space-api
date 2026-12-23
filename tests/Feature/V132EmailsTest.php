@@ -236,3 +236,87 @@ it('emails What\'s new once, only with --send', function () {
     $this->artisan('cs:whats-new --send')->assertSuccessful();
     Notification::assertSentToTimes($old, WhatsNewMail::class, 1);
 });
+
+it('does not email the approver about a post they took their own approval back on, until the owner sends it again', function () {
+    [$owner, $label, $account] = v132mOwner();
+    $link = SharePlan::linkFor($label);
+    $dita = User::factory()->create(['email' => 'dita@kopisenja.test']);
+    $post = v132mPost($owner, $account, ['scheduled_at' => now()->addDays(9)]);
+    $this->travel(16)->minutes();
+    (new SendSharePlanMails)->handle(); // the invite
+    Notification::assertSentOnDemandTimes(SharePlanInvite::class, 1);
+
+    // Dita approves, then takes it back.
+    $this->travel(1)->hours();
+    $post->fresh()->update(['approval' => 'approved', 'approval_by' => 'Dita']);
+    $this->travel(5)->minutes();
+    $this->actingAs($dita, 'web')->postJson("/api/v1/a/{$link->token}/posts/{$post->ulid}/retract")->assertOk();
+    expect($post->fresh()->approval->value)->toBe('client');
+
+    $this->travel(20)->minutes();
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanDigest::class, 0);
+
+    // Another post still comes, counted alone.
+    v132mPost($owner, $account, ['scheduled_at' => now()->addDays(9)]);
+    $this->travel(20)->minutes();
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanDigest::class, 1);
+    Notification::assertSentOnDemand(SharePlanDigest::class, fn (SharePlanDigest $n) => $n->new === 1);
+
+    // The owner changes it and sends it again: that is news.
+    $post->fresh()->update(['approval' => 'revision']);
+    $post->fresh()->update(['approval' => 'client']);
+    $this->travel(20)->minutes();
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanDigest::class, 2);
+});
+
+it('gives an account’s own link the approver its client gets later, and invites them with time to answer', function () {
+    $owner = User::factory()->create(['name' => 'Rizal Tester']);
+    Handle::factory()->for($owner)->create(['name' => 'rizal']);
+    $account = SocialAccount::factory()->for($owner)->create(['username' => 'kopisenja']);
+    $link = SharePlan::linkFor($account);
+    expect($link->approver_email)->toBeNull();
+
+    // 40 hours ahead when the plan was made; nobody could answer yet.
+    $post = v132mPost($owner, $account, ['scheduled_at' => now()->addHours(40)]);
+    $this->travel(10)->hours();
+    (new SendSharePlanMails)->handle();
+    Notification::assertNothingSent();
+
+    $this->actingAs($owner)->postJson('/api/v1/client-labels', [
+        'name' => 'Kopi Senja', 'approver_email' => 'dita@kopisenja.test', 'account_ids' => [$account->ulid],
+    ])->assertCreated();
+    expect($link->fresh()->approver_email)->toBe('dita@kopisenja.test');
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanInvite::class, 1);
+
+    // 24 h before its time has passed, but Dita was only asked 30 h before: until its time.
+    $this->travel(10)->hours();
+    (new ExpireUnapprovedPosts)->handle();
+    expect($post->fresh()->status->value)->toBe('scheduled');
+    $this->travel(21)->hours();
+    (new ExpireUnapprovedPosts)->handle();
+    expect($post->fresh()->status->value)->toBe('failed');
+});
+
+it('invites the new approver when the client’s approver is replaced', function () {
+    [$owner, $label, $account] = v132mOwner();
+    $link = SharePlan::linkFor($label);
+    v132mPost($owner, $account, ['scheduled_at' => now()->addDays(9)]);
+    $this->travel(16)->minutes();
+    (new SendSharePlanMails)->handle();
+
+    $this->actingAs($owner)->patchJson("/api/v1/client-labels/{$label->ulid}", ['approver_email' => 'budi@kopisenja.test'])->assertOk();
+    (new SendSharePlanMails)->handle();
+    (new SendSharePlanMails)->handle();
+
+    Notification::assertSentOnDemandTimes(SharePlanInvite::class, 2);
+    Notification::assertSentOnDemand(SharePlanInvite::class, fn ($n, $c, $to) => $to->routes['mail'] === 'budi@kopisenja.test');
+
+    // Saving the client without changing the approver invites nobody again.
+    $this->actingAs($owner)->patchJson("/api/v1/client-labels/{$label->ulid}", ['name' => 'Kopi Senja Baru'])->assertOk();
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanInvite::class, 2);
+});

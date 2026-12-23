@@ -67,6 +67,8 @@ class ClientLabelController extends Controller
         }
         // v1.32: every label has its Share plan address from the start.
         \App\Support\SharePlan::ensureSlug($label);
+        // An account shared on its own before it had a client: its link gets this approver.
+        \App\Support\SharePlan::syncLabel($label);
 
         ClientBadges::flush();
         return response()->json(['data' => $this->labelArray($request, $label->load('accounts:id,ulid,platform,username'))], 201);
@@ -92,8 +94,7 @@ class ClientLabelController extends Controller
             $fields['reply_style'] = \App\Support\ReplyStyle::clean($validated['reply_style']);
         }
         $clientLabel->update($fields);
-        // v1.32: the Share plan link follows its label's approver.
-        \App\Support\SharePlan::sync($clientLabel);
+        $accountsBefore = $clientLabel->accounts()->pluck('social_accounts.id')->all();
         if (array_key_exists('caption_style', $validated)) {
             \App\Support\CaptionStyle::setForClient($clientLabel, \App\Support\CaptionStyle::clean($validated['caption_style']));
         }
@@ -102,6 +103,9 @@ class ClientLabelController extends Controller
         if (array_key_exists('account_ids', $validated)) {
             $clientLabel->accounts()->sync($this->ownAccountIds($request, $validated['account_ids'] ?? []));
         }
+        // v1.32: the Share plan link follows its label's approver, and so do
+        // the links of the accounts on it (and of those just taken off).
+        \App\Support\SharePlan::syncLabel($clientLabel, $accountsBefore);
 
         return response()->json(['data' => $this->labelArray($request, $clientLabel->load('accounts:id,ulid,platform,username'))]);
     }
