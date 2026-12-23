@@ -427,7 +427,10 @@ it('closes the old address also when the account is taken off the client first, 
     $link = SharePlan::linkFor($account);
 
     $this->actingAs($owner)->putJson("/api/v1/social-accounts/{$account->ulid}/client-labels", ['client_ids' => []])->assertOk();
-    expect($link->fresh()->approver_email)->toBeNull()->and($link->fresh()->token)->not->toBe($link->token);
+    expect($link->fresh()->approver_email)->toBeNull()->and($link->fresh()->token)->not->toBe($link->token)
+        // The calendar feed names the address, so its old URL ends as well.
+        ->and($link->fresh()->calendarVersion())->toBe($link->fresh()->calendar_version)
+        ->and($link->fresh()->calendarVersion())->toBeGreaterThan($link->calendarVersion());
 
     $link = $link->fresh();
     $link->forceFill(['approver_email' => 'first@kopisenja.test'])->save();
@@ -458,4 +461,16 @@ it('hands the account link to the other client on it, and leaves it when the app
         ->and(SharePlan::existing($two)->id)->toBe($links[1]->id)
         ->and(SharePlan::existing($two)->approver_email)->toBe('dita@first.test')
         ->and(SharePlan::existing($three)->id)->toBe($links[2]->id);
+});
+
+it('keeps the approver a client link got by itself when only the accounts of the client change', function () {
+    $owner = User::factory()->create();
+    Handle::factory()->for($owner)->create(['name' => 'rizal']);
+    $account = SocialAccount::factory()->for($owner)->create(['username' => 'kopisenja']);
+    $id = $this->actingAs($owner)->postJson('/api/v1/client-labels', ['name' => 'Kopi Senja'])->assertCreated()->json('data.id');
+    $link = SharePlan::linkFor($owner->clientLabels()->firstOrFail());
+    $link->forceFill(['approver_email' => 'dewi@kopisenja.test'])->save();
+
+    $this->actingAs($owner)->patchJson("/api/v1/client-labels/{$id}", ['account_ids' => [$account->ulid]])->assertOk();
+    expect($link->fresh()->approver_email)->toBe('dewi@kopisenja.test')->and($link->fresh()->token)->toBe($link->token);
 });

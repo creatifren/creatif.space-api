@@ -152,7 +152,12 @@ final class SharePlan
                 // The one who had it may still have the old address (/a/{token}, the
                 // calendar feed), and an emptied link belongs to the first who decides.
                 $token = Str::random(40);
-                $link->forceFill(['token' => $token, 'token_hash' => SocialApprovalLink::hashToken($token)]);
+                $link->forceFill([
+                    'token' => $token,
+                    'token_hash' => SocialApprovalLink::hashToken($token),
+                    // The feed names the address in every event, so its old URL ends too.
+                    'calendar_version' => $link->calendarVersion() + 1,
+                ]);
             }
             // Someone else approves from now on (or somebody at last): asked
             // from this moment (askingSince), and invited like on a new link.
@@ -182,7 +187,7 @@ final class SharePlan
      */
     public static function syncLabel(ClientLabel $label, array $alsoAccounts = [], ?string $before = null): void
     {
-        self::sync($label);
+        self::sync($label, approver: $before !== $label->approver_email);
         $ids = array_unique([...$alsoAccounts, ...$label->accounts()->pluck('social_accounts.id')->all()]);
         SocialAccount::query()->where('user_id', $label->user_id)->whereIn('id', $ids)->get()
             ->each(fn (SocialAccount $account) => self::syncAccount($account, [$before, $label->approver_email]));
