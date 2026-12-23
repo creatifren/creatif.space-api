@@ -19,6 +19,8 @@ BASE="${MYSQL_BASE:-/www/server/mysql}"
 WEB="${WEB_USER:-www}"
 TABLES="users social_posts social_post_targets social_accounts social_approval_links subscriptions migrations"
 DB=cs_restore_test
+# Left by a run that was killed (older than an hour, so never one that is running).
+find /root /tmp -maxdepth 1 -type d \( -name "cs-restore.*" -o -name "cs-restore-dl.*" \) -mmin +60 -exec rm -rf {} + 2>/dev/null || true
 W="$(mktemp -d /root/cs-restore.XXXXXX)"
 D="$(mktemp -d /tmp/cs-restore-dl.XXXXXX)"
 PID=""
@@ -50,6 +52,9 @@ echo
 [[ -s "$D/db.sql.gz" ]] || { echo "FAIL: no copy downloaded"; exit 1; }
 mv "$D/db.sql.gz" "$W/db.sql.gz"
 gzip -t "$W/db.sql.gz"
+# The live database may share this disk: room for three times the data, and 2 GB to spare.
+need_kb=$(( $(zcat "$W/db.sql.gz" | wc -c) / 1024 * 3 + 2000000 ))
+(( $(df --output=avail /root | tail -1) > need_kb )) || { echo "FAIL: not enough disk for this copy"; exit 1; }
 
 echo "2/4 start a separate MariaDB"
 # --no-defaults first: never read the live server's settings or data folder.
