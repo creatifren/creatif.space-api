@@ -60,6 +60,21 @@ return [
             'report' => false,
         ],
 
+        // Daily database copies (db:backup): a private bucket of its own, with
+        // no public domain. Its own key when one is set, else the media key.
+        'backups' => [
+            'driver' => 's3',
+            'key' => env('BACKUP_ACCESS_KEY_ID', env('AWS_ACCESS_KEY_ID')),
+            'secret' => env('BACKUP_SECRET_ACCESS_KEY', env('AWS_SECRET_ACCESS_KEY')),
+            'region' => env('AWS_DEFAULT_REGION'),
+            'bucket' => env('BACKUP_BUCKET', 'creatif-space-backups'),
+            'endpoint' => env('AWS_ENDPOINT'),
+            'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', false),
+            'http' => ['connect_timeout' => 10, 'timeout' => 300],
+            'throw' => true,
+            'report' => false,
+        ],
+
     ],
 
     /*
