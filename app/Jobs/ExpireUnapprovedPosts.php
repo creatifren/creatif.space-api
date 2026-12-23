@@ -8,8 +8,8 @@ use App\Enums\SocialPostStatus;
 use App\Models\SocialApprovalLink;
 use App\Models\SocialPost;
 use App\Notifications\ApprovalExpired;
+use App\Support\ApprovalDeadline;
 use App\Support\SharePlan;
-use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
@@ -21,8 +21,9 @@ use Throwable;
  * Failed with that reason (nothing was charged — held posts are charged when
  * they are sent) and the owner is told once; it can be rescheduled.
  *
- * Deadline: answer_hours (default 24) before its time on a Share plan the
- * post's accounts are on; for any other held post, its time itself — an old
+ * Deadline (ApprovalDeadline): answer_hours (default 24) before its time on a
+ * Share plan the post's accounts are on, or its time when it was sent at short
+ * notice; for any other held post, its time itself — an old
  * post left "waiting" with a past time stops waiting (backlog #2).
  */
 class ExpireUnapprovedPosts implements ShouldQueue
@@ -55,12 +56,13 @@ class ExpireUnapprovedPosts implements ShouldQueue
             ->get();
 
         $hoursByUser = [];
+        $asked = ApprovalDeadline::askedAt($candidates);
         foreach ($candidates as $post) {
             if ($post->scheduled_at === null) {
                 continue;
             }
             [$hours, $approver] = $this->answerHours($post, $hoursByUser);
-            $deadline = CarbonImmutable::instance($post->scheduled_at)->subHours($hours);
+            $deadline = ApprovalDeadline::for($post, $hours, $asked[$post->id] ?? null);
             if ($deadline->isFuture()) {
                 continue;
             }

@@ -7,8 +7,8 @@ use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 
 /**
- * v1.32 daily digest to the approver: one email a day at most, only when
- * posts were added (or sent again) since the last one.
+ * v1.32 new posts for the approver: about 15 minutes after they were added
+ * (or sent again), posts added together in one email (SendSharePlanMails).
  */
 class SharePlanDigest extends Notification
 {
@@ -28,9 +28,9 @@ class SharePlanDigest extends Notification
 
         return ApprovalMailFooter::on((new MailMessage)
             ->subject("{$posts} for {$plan}")
-            ->line('Since yesterday '.SharePlanMail::first($this->link)." added {$posts} that {$verb} your answer.")
-            ->line('One email a day at most, only when something new is waiting.')
+            ->line(SharePlanMail::first($this->link)." added {$posts} that {$verb} your answer.")
+            ->line('New posts reach you in about 15 minutes. Posts added together come in one email.')
             ->action($this->new === 1 ? 'Review 1 post' : "Review {$this->new} posts", SharePlanMail::url($this->link))
-            ->line('Daily digest from Creatif Space.'));
+            ->line('New posts email from Creatif Space.'));
     }
 }
