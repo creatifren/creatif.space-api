@@ -1142,7 +1142,7 @@ class OutstandService implements SocialProvider
             return [$url, false];
         }
 
-        $base = 'outstand:hosted:'.$file->ulid.':'.($file->checksum ?? (string) $file->size_bytes);
+        $base = self::hostedKey($file);
         $wantJpeg = $pngAsJpeg && $file->mime_type === 'image/png';
 
         if ($wantJpeg) {
@@ -1153,6 +1153,10 @@ class OutstandService implements SocialProvider
         }
 
         $jpeg = $wantJpeg ? self::pngToJpeg($file) : null;
+        if ($wantJpeg && $jpeg === null) {
+            // It goes out as a PNG, which TikTok refuses: say so in the log.
+            Log::warning('outstand.png_kept_for_tiktok', ['file' => $file->ulid]);
+        }
         $key = $base.($jpeg !== null ? ':jpg' : '');
 
         if ($jpeg === null) {
@@ -1191,6 +1195,17 @@ class OutstandService implements SocialProvider
         Cache::put($key, $hosted, now()->addHours(self::HOSTED_CACHE_HOURS));
 
         return [$hosted, false];
+    }
+
+    private static function hostedKey(File $file): string
+    {
+        return 'outstand:hosted:'.$file->ulid.':'.($file->checksum ?? (string) $file->size_bytes);
+    }
+
+    /** Whether this PNG's last send went out as a JPEG copy (known for HOSTED_CACHE_HOURS). */
+    public static function sentAsJpeg(File $file): bool
+    {
+        return Cache::has(self::hostedKey($file).':jpg');
     }
 
     /** Upload bytes we made ourselves (a JPEG copy) to Outstand's media host; returns its public URL. */
