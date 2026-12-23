@@ -58,8 +58,8 @@ has, in `.env` and in the web server's site config.
    ```
 
    The seed adds roles, plans, reserved handles and a staff account,
-   `owner@creatif.space`, whose password is `password`. **Change that
-   password right after seeding** (sign in, Settings), or remove the account.
+   `owner@creatif.space`. Its random password is printed once by the seed
+   command: store it in the password manager.
 6. **MCP server settings.** Copy `mcp/.env.example` to `mcp/.env` and set:
    - `V1_API_URL=https://staging-api.creatif.space/api/v1`;
    - `MCP_AUTHORIZATION_SERVER=https://staging-api.creatif.space`;
