@@ -110,21 +110,22 @@ class ClientLabelController extends Controller
         if ($approverChanged || array_key_exists('account_ids', $validated)) {
             \App\Support\SharePlan::syncLabel($clientLabel, $accountsBefore, $approverBefore);
         } else {
-            \App\Support\SharePlan::sync($clientLabel);
+            \App\Support\SharePlan::sync($clientLabel, approver: false);
         }
 
         return response()->json(['data' => $this->labelArray($request, $clientLabel->load('accounts:id,ulid,platform,username'))]);
     }
 
     /**
-     * Removing a client removes the label only: its accounts, posts and
-     * approval links stay (links keep their client_name).
+     * Removing a client keeps its accounts, posts and older approval links
+     * (they keep their client_name). Its Share plan ends, and its approver
+     * loses the links of its accounts (SharePlan::removeLabel).
      */
     public function destroy(ClientLabel $clientLabel): JsonResponse
     {
         Gate::allowIf(fn ($user) => $clientLabel->user_id === $user->id);
+        \App\Support\SharePlan::removeLabel($clientLabel);
         ClientBadges::flush();
-        $clientLabel->delete();
 
         return response()->json(null, 204);
     }
@@ -145,8 +146,9 @@ class ClientLabelController extends Controller
             return response()->json(['message' => 'One of these clients is not yours.'], 422);
         }
         ClientBadges::flush();
+        $approversBefore = $socialAccount->clientLabels()->pluck('approver_email')->all();
         $socialAccount->clientLabels()->sync($ids);
-        \App\Support\SharePlan::sync($socialAccount);
+        \App\Support\SharePlan::syncAccount($socialAccount, $approversBefore);
 
         return response()->json(['data' => [
             'account_id' => $socialAccount->ulid,

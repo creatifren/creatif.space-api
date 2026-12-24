@@ -105,7 +105,7 @@ class SharePlanController extends Controller
         if (isset($validated['answer_hours'])) {
             $link->forceFill(['answer_hours' => (int) $validated['answer_hours']])->save();
         }
-        SharePlan::sync($target);
+        SharePlan::sync($target, approver: false);
 
         return response()->json(['data' => SharePlan::toArray($link->refresh())]);
     }

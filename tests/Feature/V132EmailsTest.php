@@ -5,6 +5,7 @@ use App\Jobs\SendSharePlanMails;
 use App\Models\Handle;
 use App\Models\SocialAccount;
 use App\Models\SocialPost;
+use App\Models\Subscription;
 use App\Models\User;
 use App\Notifications\ApprovalExpired;
 use App\Notifications\SharePlanDeadlineReminder;
@@ -386,4 +387,90 @@ it('does not empty the approver an account link got by itself', function () {
     expect($link->fresh()->approver_email)->toBe('dita@kopisenja.test');
     $this->actingAs($owner)->patchJson("/api/v1/client-labels/{$label->ulid}", ['approver_email' => null])->assertOk();
     expect($link->fresh()->approver_email)->toBeNull();
+});
+
+it('takes the approver off the account links when their client is removed', function () {
+    $owner = User::factory()->create();
+    Handle::factory()->for($owner)->create(['name' => 'rizal']);
+    $account = SocialAccount::factory()->for($owner)->create(['username' => 'kopisenja']);
+    $dita = User::factory()->create(['email' => 'dita@kopisenja.test']);
+    $id = $this->actingAs($owner)->postJson('/api/v1/client-labels', [
+        'name' => 'Kopi Senja', 'approver_email' => 'dita@kopisenja.test', 'account_ids' => [$account->ulid],
+    ])->assertCreated()->json('data.id');
+    $labelLink = SharePlan::linkFor($owner->clientLabels()->firstOrFail());
+    $link = SharePlan::linkFor($account);
+    $link->forceFill(['answer_hours' => 6])->save();
+    $url = "/api/v1/share/rizal/{$link->slug}";
+    $this->actingAs($dita, 'web')->getJson($url)->assertOk();
+
+    $this->actingAs($owner)->deleteJson("/api/v1/client-labels/{$id}")->assertNoContent();
+
+    $new = SharePlan::existing($account);
+    expect($labelLink->fresh()->revoked_at)->not->toBeNull()
+        ->and($new->id)->toBe($link->id)
+        ->and($new->token)->not->toBe($link->token)
+        ->and($new->slug)->toBe($link->slug)
+        ->and($new->answer_hours)->toBe(6)
+        ->and($new->approver_email)->toBeNull();
+    $this->actingAs($dita, 'web')->getJson($url)->assertForbidden();
+    // The address she had before is gone, so she cannot become its approver again.
+    $this->actingAs($dita, 'web')->getJson("/api/v1/a/{$link->token}")->assertNotFound();
+});
+
+it('closes the old address also when the account is taken off the client first, and keeps an approver the link got by itself', function () {
+    $owner = User::factory()->create();
+    Handle::factory()->for($owner)->create(['name' => 'rizal']);
+    $account = SocialAccount::factory()->for($owner)->create(['username' => 'kopisenja']);
+    $id = $this->actingAs($owner)->postJson('/api/v1/client-labels', [
+        'name' => 'Kopi Senja', 'approver_email' => 'dita@kopisenja.test', 'account_ids' => [$account->ulid],
+    ])->assertCreated()->json('data.id');
+    $link = SharePlan::linkFor($account);
+
+    $this->actingAs($owner)->putJson("/api/v1/social-accounts/{$account->ulid}/client-labels", ['client_ids' => []])->assertOk();
+    expect($link->fresh()->approver_email)->toBeNull()->and($link->fresh()->token)->not->toBe($link->token)
+        // The calendar feed names the address, so its old URL ends as well.
+        ->and($link->fresh()->calendarVersion())->toBe($link->fresh()->calendar_version)
+        ->and($link->fresh()->calendarVersion())->toBeGreaterThan($link->calendarVersion());
+
+    $link = $link->fresh();
+    $link->forceFill(['approver_email' => 'first@kopisenja.test'])->save();
+    $this->actingAs($owner)->patchJson("/api/v1/social-accounts/{$account->ulid}/share", ['answer_hours' => 12])->assertOk();
+    $this->actingAs($owner)->deleteJson("/api/v1/client-labels/{$id}")->assertNoContent();
+    expect($link->fresh()->approver_email)->toBe('first@kopisenja.test')->and($link->fresh()->token)->toBe($link->token);
+});
+
+it('hands the account link to the other client on it, and leaves it when the approver is the same or was never theirs', function () {
+    $owner = User::factory()->create();
+    Handle::factory()->for($owner)->create(['name' => 'rizal']);
+    Subscription::factory()->for($owner)->create();
+    $owner = User::query()->findOrFail($owner->id);
+    [$one, $two, $three] = SocialAccount::factory()->for($owner)->count(3)->create()->all();
+    $make = fn (string $name, ?string $email, array $accounts) => $this->actingAs($owner)->postJson('/api/v1/client-labels', [
+        'name' => $name, 'approver_email' => $email, 'account_ids' => array_map(fn (SocialAccount $a) => $a->ulid, $accounts),
+    ])->assertCreated()->json('data.id');
+    $first = $make('First', 'dita@first.test', [$one, $two, $three]);
+    $make('Second', 'budi@second.test', [$one]);
+    $make('Third', 'dita@first.test', [$two]);
+    $links = array_map(fn (SocialAccount $a) => SharePlan::linkFor($a), [$one, $two, $three]);
+    $links[2]->forceFill(['approver_email' => 'someone@else.test'])->save();
+
+    $this->actingAs($owner)->deleteJson("/api/v1/client-labels/{$first}")->assertNoContent();
+
+    expect(SharePlan::existing($one)->approver_email)->toBe('budi@second.test')
+        ->and(SharePlan::existing($one)->token)->not->toBe($links[0]->token)
+        ->and(SharePlan::existing($two)->id)->toBe($links[1]->id)
+        ->and(SharePlan::existing($two)->approver_email)->toBe('dita@first.test')
+        ->and(SharePlan::existing($three)->id)->toBe($links[2]->id);
+});
+
+it('keeps the approver a client link got by itself when only the accounts of the client change', function () {
+    $owner = User::factory()->create();
+    Handle::factory()->for($owner)->create(['name' => 'rizal']);
+    $account = SocialAccount::factory()->for($owner)->create(['username' => 'kopisenja']);
+    $id = $this->actingAs($owner)->postJson('/api/v1/client-labels', ['name' => 'Kopi Senja'])->assertCreated()->json('data.id');
+    $link = SharePlan::linkFor($owner->clientLabels()->firstOrFail());
+    $link->forceFill(['approver_email' => 'dewi@kopisenja.test'])->save();
+
+    $this->actingAs($owner)->patchJson("/api/v1/client-labels/{$id}", ['account_ids' => [$account->ulid]])->assertOk();
+    expect($link->fresh()->approver_email)->toBe('dewi@kopisenja.test')->and($link->fresh()->token)->toBe($link->token);
 });
