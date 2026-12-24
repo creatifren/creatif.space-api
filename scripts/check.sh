@@ -26,7 +26,8 @@ base="$(git merge-base HEAD origin/main 2>/dev/null || echo origin/main)"
 changed="$( { git diff --name-only "$base"; git diff --name-only; git ls-files --others --exclude-standard; } | sort -u)"
 echo "changed: $(echo "$changed" | grep -c .) files vs origin/main"
 
-need() { echo "$changed" | grep -qE "$1"; }
+# <<<, not a pipe: with pipefail, `| grep -q` can kill the left side and turn a match into "no".
+need() { grep -qE "$1" <<< "$changed"; }
 node_ready() { [[ -d mcp/node_modules ]] && ! need '^mcp/package-lock\.json$' || ( cd mcp && npm ci --silent ); }
 # What the PHP side reads: everything but docs, markdown, the deploy script and the MCP server's own files.
 # mcp/src and ops/staging stay in: McpRouteAllowlistTest and StagingKitTest read them.
@@ -64,7 +65,9 @@ fi
 if need '^database/migrations/'; then
   echo "NOTE migration: needs Rizal's yes; the merge commit message must contain [migrate-ok]."
 fi
-if need '^(database/migrations/|scripts/(pest-mysql|setup-php)\.sh$)' || git diff "$base" -- app routes database | grep -qE '^\+.*(Raw\(|DB::(raw|statement|select|unprepared)\()'; then
+new="$(git ls-files -z --others --exclude-standard -- app routes database | xargs -0 -r sed 's/^/+/')"
+if need '^(database/migrations/|scripts/(pest-mysql|setup-php)\.sh$)' ||
+  grep -qE '^\+.*(Raw\(|DB::(raw|statement|select|unprepared|update|insert|delete)\()' <<< "$(git diff "$base" -- app routes database)"$'\n'"$new"; then
   step pest-mysql scripts/pest-mysql.sh
 fi
 

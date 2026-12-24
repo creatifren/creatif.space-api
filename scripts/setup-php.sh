@@ -45,7 +45,7 @@ if [[ "$("$H/php-mysql/bin/php" -r 'echo PHP_VERSION;' 2>/dev/null)" != "$V" ]];
       --enable-bcmath --enable-pcntl --enable-intl --enable-mbstring --enable-exif --enable-sockets --with-curl --with-openssl \
       --with-zlib --with-zip --with-sodium --enable-gd --with-jpeg --with-webp --with-freetype
     make -j"$(nproc)"; make install
-  ) > "$H/php-mysql.log" 2>&1 & wait $! || { tail -20 "$H/php-mysql.log" | cut -c1-300; echo "building PHP with MySQL failed"; exit 1; }
-  rm -rf "$H/build"
+  ) > "$H/php-mysql.log" 2>&1 & b=$!; trap 'pkill -P $b 2>/dev/null; kill $b 2>/dev/null; exit 130' INT TERM; wait $b || { tail -20 "$H/php-mysql.log" | cut -c1-300; echo "building PHP with MySQL failed"; exit 1; }
+  trap - INT TERM; rm -rf "$H/build"
 fi
 "$H/php-mysql/bin/php" -r 'if (!extension_loaded("pdo_mysql")) { echo "missing pdo_mysql\n"; exit(1); } echo "PHP ".PHP_VERSION." with MySQL ready\n";'
