@@ -87,6 +87,16 @@ describe('list_failed_posts', () => {
     expect(out.posts[0]).toMatchObject({ post_id: P2, failed_channels: [{ channel_id: X, failure_code: 'media_spec' }] });
   });
 
+  it('not approved in time: a new time with update_post, never a retry', async () => {
+    const out = payload(
+      await run({
+        failed: [post(P1, { status: 'failed', approval: 'client', fail_reason: 'Not approved in time — it was still waiting for approval when its deadline passed.', targets: [target(IG, 'instagram', 'pending')] })],
+      }),
+    );
+    expect(out.posts[0].retry).toBe(`update_post { "post_id": "${P1}", "scheduled_at": "<new time>" }`);
+    expect(out.posts[0].failed_channels[0].reason).toContain('Not approved in time');
+  });
+
   it('nothing failed: an empty list that says so', async () => {
     const out = payload(await run({ published: [post(P3, { status: 'published', targets: [target(IG, 'instagram', 'published')] })] }));
     expect(out).toMatchObject({ count: 0, total: 0, posts: [], next_cursor: null, next_step: 'Nothing failed in the last 30 days.' });

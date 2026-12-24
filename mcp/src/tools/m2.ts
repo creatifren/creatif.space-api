@@ -446,6 +446,10 @@ export const sendApprovalReminder = defineTool({
   },
 });
 
+/** Held for approval past its deadline: nothing went out, and a new time asks the approver again. */
+export const notApprovedInTime = (post: Pick<V1Post, 'status' | 'approval' | 'fail_reason'>) =>
+  post.status === 'failed' && !!post.approval && post.approval !== 'approved' && (post.fail_reason ?? '').startsWith('Not approved in time');
+
 /** The post's current media as the API takes it back: url, plus a video cover when there is one. */
 const keptMedia = (post: V1Post) =>
   (post.media ?? []).map((m) => ({ url: m.url, ...(m.thumbnail_url ? { thumbnail_url: m.thumbnail_url } : {}), ...(m.alt ? { alt: m.alt } : {}) }));
@@ -495,7 +499,16 @@ export const updatePost = defineTool({
     // The API decides what may change (drafts and posts waiting for approval
     // only, through a token); this only says so before trying.
     const { data: current } = await v1.get<{ data: V1Post }>(`/social-posts/${encodeURIComponent(args.post_id)}`);
-    const editable = current.status === 'draft' || (current.status === 'scheduled' && current.approval !== null && current.approval !== 'approved');
+    const late = notApprovedInTime(current);
+    if (late && args.scheduled_at === undefined) {
+      throw new ToolError(
+        'not_editable',
+        'This post was not approved in time, so nothing went out.',
+        'Ask the user for a new time, then call update_post again with scheduled_at: the post waits for the same approver again.',
+        { post_id: args.post_id, status: current.status, approval: current.approval },
+      );
+    }
+    const editable = late || current.status === 'draft' || (current.status === 'scheduled' && current.approval !== null && current.approval !== 'approved');
     if (!editable) {
       throw new ToolError(
         'not_editable',

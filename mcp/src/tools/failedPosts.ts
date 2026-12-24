@@ -1,3 +1,4 @@
+import { notApprovedInTime } from './m2.js';
 import { defineTool, describeTool } from './define.js';
 import { pageInput, pageOf } from './paging.js';
 import type { V1Post } from './shape.js';
@@ -53,7 +54,10 @@ export const listFailedPosts = defineTool({
         status: post.status,
         caption: post.caption.length > 80 ? `${post.caption.slice(0, 80)}…` : post.caption,
         scheduled_at: post.scheduled_at,
-        retry: `retry_post { "post_id": "${post.id}" }`,
+        // Not approved in time: there is nothing to resend; a new time asks the approver again.
+        retry: notApprovedInTime(post)
+          ? `update_post { "post_id": "${post.id}", "scheduled_at": "<new time>" }`
+          : `retry_post { "post_id": "${post.id}" }`,
         failed_channels: (bad.length ? bad : post.targets ?? []).map((t) => ({
           channel_id: t.account.id,
           platform: t.account.platform,
@@ -72,7 +76,7 @@ export const listFailedPosts = defineTool({
       next_cursor,
       next_step: total === 0
         ? `Nothing failed in the last ${DAYS} days.`
-        : 'Tell the user which channels failed and why (reason). Fix what the reason names first (get_connect_link to reconnect, update_post to change the post); then, if the user wants, retry_post with the post_id: it previews the cost first and resends only the failed channels. A channel with failure_code not_confirmed may be live already: ask the user to look at the account first, and never retry it unless they say the post is not there (if it is there, they choose "It\'s live" on the post in creatif.space).',
+        : 'Tell the user which channels failed and why (reason). A post not approved in time needs a new time (update_post with scheduled_at), not a retry. Fix what the reason names first (get_connect_link to reconnect, update_post to change the post); then, if the user wants, retry_post with the post_id: it previews the cost first and resends only the failed channels. A channel with failure_code not_confirmed may be live already: ask the user to look at the account first, and never retry it unless they say the post is not there (if it is there, they choose "It\'s live" on the post in creatif.space).',
     };
   },
 });
