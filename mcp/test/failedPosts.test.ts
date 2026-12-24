@@ -71,7 +71,8 @@ describe('list_failed_posts', () => {
     for (const c of calls) {
       expect(c.query.limit).toBe('100');
       const days = (Date.parse(c.query.to!) - Date.parse(c.query.from!)) / 86_400_000;
-      expect(days).toBeCloseTo(30, 3);
+      // Failed looks 8 days ahead too: a post not approved in time can stop before its slot.
+      expect(days).toBeCloseTo(c.query.status === 'failed' ? 38 : 30, 3);
     }
     expect(calls.every((c) => c.headers.get('x-mcp-tool') === 'list_failed_posts')).toBe(true);
   });
@@ -85,6 +86,16 @@ describe('list_failed_posts', () => {
     const out = payload(await run({ failed: [partial], published: [partial] }));
     expect(out).toMatchObject({ count: 1, total: 1 });
     expect(out.posts[0]).toMatchObject({ post_id: P2, failed_channels: [{ channel_id: X, failure_code: 'media_spec' }] });
+  });
+
+  it('not approved in time: a new time with update_post, never a retry', async () => {
+    const out = payload(
+      await run({
+        failed: [post(P1, { status: 'failed', approval: 'client', fail_reason: 'Not approved in time — it was still waiting for approval when its deadline passed.', targets: [target(IG, 'instagram', 'pending')] })],
+      }),
+    );
+    expect(out.posts[0].retry).toBe(`update_post { "post_id": "${P1}", "scheduled_at": "<new time>" }`);
+    expect(out.posts[0].failed_channels[0].reason).toContain('Not approved in time');
   });
 
   it('nothing failed: an empty list that says so', async () => {
