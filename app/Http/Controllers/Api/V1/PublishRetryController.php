@@ -129,7 +129,9 @@ class PublishRetryController extends Controller
      */
     private static function requireClientYes(SocialPost $post, Collection $failed): void
     {
-        if ($failed->isEmpty() || $post->approval === SocialPostApproval::Approved) {
+        // Approved, then it could not be sent: approval is cleared (SendApprovedHeldPosts), who approved it stays.
+        $approved = $post->approval === SocialPostApproval::Approved || ($post->approval === null && $post->approval_by !== null);
+        if ($failed->isEmpty() || $approved) {
             return;
         }
         // Only the channels that go again count.

@@ -478,15 +478,15 @@ it('in the app: with a time it waits, also from a screen that did not ask', func
     caNothingOut($owner, $before);
 })->with(['new', 'draft', 'batch']);
 
-it('in the app: try again waits too, unless the client had approved it', function (?string $approval, int $status) {
+it('in the app: try again waits too, unless the client had approved it', function (?string $approval, ?string $by, int $status) {
     [$owner] = caOwner($this);
-    $post = SocialPost::factory()->for($owner)->create(['status' => 'failed', 'provider_post_id' => 'post_f', 'scheduled_at' => null, 'approval' => $approval, 'caption' => 'x']);
+    $post = SocialPost::factory()->for($owner)->create(['status' => 'failed', 'provider_post_id' => 'post_f', 'scheduled_at' => null, 'approval' => $approval, 'approval_by' => $by, 'caption' => 'x']);
     $post->targets()->create(['social_account_id' => caAccount($owner)->id, 'status' => 'failed', 'fail_code' => 'network_rejected']);
 
     $this->flushHeaders()->actingAs($owner, 'web')->getJson("/api/v1/social-posts/{$post->ulid}/retry-preview")->assertOk()->assertJsonPath('data.retryable', $status === 200);
     $this->postJson("/api/v1/social-posts/{$post->ulid}/retry")->assertStatus($status);
     $status === 200 ? Http::assertSentCount(1) : Http::assertNothingSent();
-})->with(['never approved' => [null, 409], 'approved' => ['approved', 200]]);
+})->with(['never approved' => [null, null, 409], 'approved' => ['approved', 'Dina', 200], 'approved, then it could not be sent' => [null, 'Dina', 200]]);
 
 it('in the app: clients who do not approve publish right away as before', function () {
     [$owner] = caOwner($this);
