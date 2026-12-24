@@ -1,16 +1,9 @@
 name: CI
 
-# Pull requests run the minimum that proves them correct: PHP 8.4 on sqlite
-# (PHPStan + Pest) and the MCP server on Node 22. A push to main runs only
-# what its PR did not: Pest on PHP 8.5 with MySQL 8, and the MCP contract
-# smoke. The merge queue, if one is turned on, runs everything. A PR runs only the side it touches:
-# mcp/** -> MCP job; anything else but docs/markdown -> PHP jobs; a change
-# to this file -> both. Skipped jobs still report, so checks do not hang.
+# By hand only (Rizal, 24 Dec 2026: test locally, spare GitHub Actions). The gate is ./scripts/check.sh,
+# run before a push: the same steps as here, on PHP 8.5 (scripts/setup-php.sh). "Run workflow" runs everything.
 on:
-  pull_request:
-  push:
-    branches: [main]
-  merge_group:
+  workflow_dispatch:
 
 # PRs and branches: one run per ref, a new push cancels the older run.
 # Main: one group per commit, so every merge gets its own completed run.
@@ -48,7 +41,7 @@ jobs:
           REF: ${{ github.ref }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          if [ "$EVENT" = merge_group ] || { [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; }; then
+          if [ "$EVENT" = workflow_dispatch ] || [ "$EVENT" = merge_group ] || { [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; }; then
             echo "full=true" >> "$GITHUB_OUTPUT"
           else
             echo "full=false" >> "$GITHUB_OUTPUT"

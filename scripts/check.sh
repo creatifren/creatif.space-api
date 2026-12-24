@@ -2,20 +2,23 @@
 # ./scripts/check.sh — the gate before main (Workflow v4, 18 Nov 2026). main is deployed automatically
 # by the VPS timer (ops/autodeploy), so nothing reaches main without a PASS here.
 #
-# This repo is public, so GitHub Actions minutes are free: the PHP suite (PHPStan + Pest, and MySQL on
-# main) stays in CI on the pull request. Locally this runs what changed: the MCP server (mcp/), the
-# auto-deploy scripts (ops/autodeploy/) and, when PHP >= 8.4 is present, `composer ci:check`.
-# Merge only when this says PASS **and** the PR's CI is green. Migrations: merge commit message needs
-# [migrate-ok] (Rizal's yes), or the VPS holds the deploy.
+# Everything runs here, not on GitHub Actions (Rizal, 24 Dec 2026). It runs what changed: the MCP server
+# (mcp/), the auto-deploy scripts (ops/autodeploy/), and for the API PHPStan + Pest on PHP 8.5, as in
+# production, and the API + MCP contract smoke. Only a migration needs GitHub: MySQL is not run here, so press
+# "Run workflow" on ci.yml for the branch once (`gh workflow run ci.yml --ref <branch>`) and wait for it.
+# No PHP 8.4+ on this machine: ./scripts/setup-php.sh first (about a minute, no root needed).
+# Merge only when this says PASS. Migrations: merge commit message needs [migrate-ok] (Rizal's yes),
+# or the VPS holds the deploy.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+PHP_HOME="${CS_PHP_HOME:-$HOME/.cs-php}"; [[ -x "$PHP_HOME/env/bin/php" ]] && export PATH="$PHP_HOME/env/bin:$PATH"
 LOGS=.check-logs; rm -rf "$LOGS"; mkdir -p "$LOGS"
 fails=0; t0=$(date +%s)
 
 step() { # name cmd...
   local name="$1"; shift; local s=$(date +%s)
   if "$@" > "$LOGS/$name.log" 2>&1; then echo "PASS $name ($(( $(date +%s) - s ))s)"
-  else echo "FAIL $name ($(( $(date +%s) - s ))s) — tail $LOGS/$name.log:"; tail -15 "$LOGS/$name.log" | sed 's/^/   /'; fails=$((fails + 1)); fi
+  else echo "FAIL $name ($(( $(date +%s) - s ))s) — tail $LOGS/$name.log:"; tail -15 "$LOGS/$name.log" | cut -c1-400 | sed 's/^/   /'; fails=$((fails + 1)); fi
 }
 
 git fetch -q --depth=50 origin main 2>/dev/null || true
@@ -38,14 +41,22 @@ step public-emails bash scripts/check-public-emails.sh
 php_changed="$(echo "$changed" | grep -Ev '^(mcp/|docs/|ops/)|\.md$' || true)"
 if [[ -n "$php_changed" ]]; then
   if php -r 'exit(PHP_VERSION_ID >= 80400 ? 0 : 1);' 2>/dev/null; then
-    { [[ -d vendor ]] || composer install -q --no-interaction; }
-    step php-ci composer ci:check
+    export COMPOSER_ALLOW_SUPERUSER=1
+    step php-install php "$(command -v composer)" install --no-interaction --prefer-dist --no-progress
+    [[ -f .env ]] || { cp .env.example .env; php artisan key:generate -q; }
+    step phpstan vendor/bin/phpstan analyse --no-progress --memory-limit=2G
+    step pest php -d memory_limit=2G vendor/bin/pest
   else
-    echo "WAIT php: PHP < 8.4 here — the PR's CI runs PHPStan + Pest (free, public repo). Merge only when it is green."
+    echo "FAIL php: no PHP 8.4+ here. Run ./scripts/setup-php.sh, then this again."; fails=$((fails + 1))
   fi
 fi
+if echo "$changed" | grep -qE '^(mcp/|app/|routes/|config/|database/|bootstrap/)' && [[ -d vendor ]]; then
+  ( cd mcp && { [[ -d node_modules ]] || npm ci --silent; } )
+  step mcp-build bash -c 'cd mcp && npm run -s build'
+  step mcp-contract scripts/mcp-contract-smoke.sh
+fi
 if echo "$changed" | grep -q '^database/migrations/'; then
-  echo "NOTE migration: needs Rizal's yes; merge commit message must contain [migrate-ok]."
+  echo "NOTE migration: run ci.yml by hand on this branch once (MySQL). Needs Rizal's yes; merge commit message must contain [migrate-ok]."
 fi
 
 echo "----"
