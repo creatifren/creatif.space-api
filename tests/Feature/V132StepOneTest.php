@@ -213,6 +213,53 @@ describe('not approved in time', function () {
         expect($post->refresh()->status->value)->toBe('scheduled');
     });
 
+    it('goes back to the approver when a late post gets a new time', function (string $approval) {
+        [$owner, $label, $account] = v132Owner();
+        SharePlan::linkFor($label);
+        $post = v132Post($owner, $account, ['approval' => $approval, 'scheduled_at' => now()->subMinute()]);
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('failed');
+
+        // Without a time it says what to do.
+        $this->actingAs($owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['caption' => 'New words'])
+            ->assertStatus(422)->assertJsonPath('code', 'needs_new_time');
+
+        $this->actingAs($owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['scheduled_at' => now()->addHours(3)->toIso8601String()])
+            ->assertOk()->assertJsonPath('data.status', 'scheduled');
+        expect($post->refresh()->approval->value)->toBe($approval === 'revision' ? 'client' : $approval)
+            ->and($post->fail_reason)->toBeNull()
+            ->and($post->failure_notified_at)->toBeNull();
+
+        // It waits until its new time, and a second miss is told again.
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('scheduled');
+        $this->travel(4)->hours();
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('failed')
+            ->and($post->failure_notified_at)->not->toBeNull();
+    })->with(['client', 'awaiting', 'revision']);
+
+    it('keeps the time when it was stopped a day early', function () {
+        [$owner, $label, $account] = v132Owner();
+        SharePlan::linkFor($label);
+        $post = v132Post($owner, $account, ['scheduled_at' => now()->addDays(3)]);
+        $this->travel(50)->hours();
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('failed');
+
+        $this->actingAs($owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['scheduled_at' => $post->scheduled_at->toIso8601String()])->assertOk();
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('scheduled');
+    });
+
+    it('does not reopen a post the network refused', function () {
+        [$owner, , $account] = v132Owner();
+        $post = v132Post($owner, $account, ['status' => 'failed', 'approval' => 'approved', 'fail_reason' => 'The network refused it.']);
+
+        $this->actingAs($owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['scheduled_at' => now()->addDay()->toIso8601String()])->assertStatus(422);
+        expect($post->refresh()->status->value)->toBe('failed');
+    });
+
     it('stops an old waiting post whose time passed, but not an approved one', function () {
         $owner = User::factory()->create();
         $account = SocialAccount::factory()->for($owner)->create();

@@ -13,6 +13,7 @@ use App\Exceptions\NeedsPublishTime;
 use App\Exceptions\PlanFeatureRequired;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\SocialPostResource;
+use App\Jobs\ExpireUnapprovedPosts;
 use App\Models\Activity;
 use App\Models\File;
 use App\Models\SocialPost;
@@ -535,12 +536,21 @@ class SocialPostController extends Controller
             unset($validated['alt_texts']);
         }
 
+        // Not approved in time (ExpireUnapprovedPosts): nothing went out, so a
+        // new time puts it back in front of the approver, as its email says.
+        $expired = $socialPost->status === SocialPostStatus::Failed
+            && $socialPost->provider_post_id === null
+            && $socialPost->fail_reason === ExpireUnapprovedPosts::REASON
+            && $socialPost->held();
+        $revive = $expired && isset($validated['scheduled_at']);
+
         // Through a connected app or API key, only a draft or a post still
         // waiting for approval changes: nothing already at the provider, on
         // its way out, or history. The app keeps its own rules below.
         if (SendConfirmation::viaToken($request)
             && ! ($socialPost->status === SocialPostStatus::Draft
-                || ($socialPost->status === SocialPostStatus::Scheduled && $socialPost->held()))) {
+                || ($socialPost->status === SocialPostStatus::Scheduled && $socialPost->held())
+                || $revive)) {
             return response()->json([
                 'message' => 'Connected apps can only change drafts and posts still waiting for approval. Edit this one in creatif.space.',
                 'code' => 'not_editable',
@@ -639,7 +649,14 @@ class SocialPostController extends Controller
         // no slot; a sent one only while its slot is ahead.
         $ours = $socialPost->held() || $socialPost->status === SocialPostStatus::Draft;
 
-        if (! in_array($socialPost->status, [SocialPostStatus::Scheduled, SocialPostStatus::Draft], true)
+        if ($expired && ! $revive) {
+            return response()->json([
+                'message' => 'This post was not approved in time. Pick a new time to send it for approval again.',
+                'code' => 'needs_new_time',
+            ], 422);
+        }
+
+        if ((! $revive && ! in_array($socialPost->status, [SocialPostStatus::Scheduled, SocialPostStatus::Draft], true))
             || (! $ours && ($socialPost->scheduled_at === null || $socialPost->scheduled_at->isPast()))) {
             return response()->json([
                 'message' => 'Only posts still waiting for their slot can be changed.',
@@ -655,6 +672,9 @@ class SocialPostController extends Controller
         // window. A draft's time is only a plan — sending checks it.
         if (isset($validated['scheduled_at']) && $socialPost->status !== SocialPostStatus::Draft) {
             PlanQuota::requireScheduleWindow($request->user(), $scheduledAt);
+        }
+        if ($revive) {
+            PlanQuota::requireQueueRoom($request->user());
         }
         // Moved past the relay's horizon: a post already at the relay is
         // taken back from it (its Credits returned) and held here until the
@@ -688,6 +708,14 @@ class SocialPostController extends Controller
         $from = $socialPost->scheduled_at;
         $socialPost->update(['caption' => $caption, 'scheduled_at' => $scheduledAt]
             + (array_key_exists('labels', $validated) ? ['labels' => $validated['labels']] : []));
+        if ($revive) {
+            // Back on the approver's page; a second miss is told again.
+            $socialPost->forceFill([
+                'status' => SocialPostStatus::Scheduled,
+                'fail_reason' => null,
+                'failure_notified_at' => null,
+            ])->save();
+        }
 
         // Changes were asked for and the owner made them: the client is
         // asked again, on the same link, and the thread says why.
@@ -697,7 +725,8 @@ class SocialPostController extends Controller
 
         // The move's record: who moved which post, from when to when. A
         // caption-only edit is not a move and leaves no line.
-        if ($scheduledAt !== null && ($from === null || ! $from->equalTo($scheduledAt))) {
+        // One put back after its deadline always does: its new deadline counts from here.
+        if ($scheduledAt !== null && ($revive || $from === null || ! $from->equalTo($scheduledAt))) {
             Activity::log(
                 $request->user(),
                 ActivityAction::PostReschedule,
