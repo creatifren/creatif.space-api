@@ -43,6 +43,11 @@ final class SharePlan
             $owner = User::query()->findOrFail($target->user_id);
             $slug = self::ensureSlug($target);
             $isLabel = $target instanceof ClientLabel;
+            /* Post settings › "Ask for approval on new shared plans": a plan's first link starts as the owner chose.
+               After that the plan's own switch decides, so a link made again keeps it. */
+            if (($owner->social_settings['approval_default'] ?? true) === false && ! self::everShared($target)) {
+                $target->forceFill(['share_ask' => false])->save();
+            }
 
             $link = SocialApprovalLink::create([
                 'user_id' => $owner->id,
@@ -74,6 +79,16 @@ final class SharePlan
             // Few per user: filtered here (JSON contains differs per database).
             : $query->where('kind', SocialApprovalLink::KIND_ACCOUNT)->latest('id')->get()
                 ->first(fn (SocialApprovalLink $l) => in_array($target->id, array_map('intval', (array) $l->scope_account_ids), true));
+    }
+
+    private static function everShared(ClientLabel|SocialAccount $target): bool
+    {
+        $query = SocialApprovalLink::query()->where('user_id', $target->user_id);
+
+        return $target instanceof ClientLabel
+            ? $query->where('kind', SocialApprovalLink::KIND_LABEL)->where('client_label_id', $target->id)->exists()
+            : $query->where('kind', SocialApprovalLink::KIND_ACCOUNT)->get()
+                ->contains(fn (SocialApprovalLink $l) => in_array($target->id, array_map('intval', (array) $l->scope_account_ids), true));
     }
 
     /** The label's or account's slug, given one from its name if it has none. */

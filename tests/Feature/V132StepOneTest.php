@@ -123,6 +123,20 @@ describe('Share plan', function () {
         $this->getJson('/api/v1/share/rizal/kopi-senja')->assertOk()->assertJsonPath('data.kind', 'share');
     });
 
+    it('starts a new plan as Post settings says, and leaves the plans that exist alone', function () {
+        [$owner, $label, $account] = v132Owner();
+        $this->actingAs($owner)->getJson("/api/v1/client-labels/{$label->ulid}/share")->assertJsonPath('data.ask_for_approval', true);
+
+        $this->patchJson('/api/v1/me/social-settings', ['approval_default' => false])->assertOk();
+        $this->getJson("/api/v1/client-labels/{$label->ulid}/share")->assertJsonPath('data.ask_for_approval', true);
+        $this->getJson("/api/v1/social-accounts/{$account->ulid}/share")->assertJsonPath('data.ask_for_approval', false);
+
+        // Turned on by hand, then the link is made again: the plan's own switch stays.
+        $this->patchJson("/api/v1/social-accounts/{$account->ulid}/share", ['ask_for_approval' => true])->assertJsonPath('data.ask_for_approval', true);
+        SocialApprovalLink::query()->where('kind', 'account')->update(['revoked_at' => now()]);
+        $this->getJson("/api/v1/social-accounts/{$account->ulid}/share")->assertJsonPath('data.ask_for_approval', true);
+    });
+
     it('is view only when Ask for approval is off', function () {
         [$owner, $label, $account] = v132Owner();
         $post = v132Post($owner, $account);
