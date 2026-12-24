@@ -264,6 +264,18 @@ describe('update_post', () => {
     expect(payload(res).post.status).toBe('waiting_for_approval');
   });
 
+  it('check_approval_status says a post was not approved in time, and only then', async () => {
+    const fail_reason = 'Not approved in time — it was still waiting for approval when its deadline passed.';
+    const late = await call('check_approval_status', { post_id: POST }, {
+      [`GET /social-posts/${POST}`]: () => ({ body: { data: post(POST, { status: 'failed', approval: 'client', fail_reason }) } }),
+    }, TOKEN_ALL);
+    expect(payload(late)).toMatchObject({ not_approved_in_time: true, next_step: expect.stringContaining('update_post') });
+    const waiting = await call('check_approval_status', { post_id: POST }, {
+      [`GET /social-posts/${POST}`]: () => ({ body: { data: post(POST, { status: 'scheduled', approval: 'client' }) } }),
+    }, TOKEN_ALL);
+    expect(payload(waiting)).not.toHaveProperty('not_approved_in_time');
+  });
+
   it('a post not approved in time: words alone are refused with what to do', async () => {
     const res = await call('update_post', { post_id: POST, caption: 'x' }, {
       [`GET /social-posts/${POST}`]: () => ({ body: { data: post(POST, { status: 'failed', approval: 'client', fail_reason: 'Not approved in time — …' }) } }),
