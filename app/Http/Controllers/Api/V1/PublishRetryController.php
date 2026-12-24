@@ -132,7 +132,8 @@ class PublishRetryController extends Controller
         if ($failed->isEmpty() || $post->approval === SocialPostApproval::Approved || ! SendConfirmation::viaToken($request)) {
             return;
         }
-        $asking = SharePlan::askingLabel($post);
+        // Only the channels that go again count.
+        $asking = SharePlan::askingLabelOn($failed->pluck('social_account_id')->all());
         if ($asking !== null) {
             throw ClientApprovalRequired::retry($asking);
         }

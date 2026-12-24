@@ -226,20 +226,76 @@ it('ways around it: the editor\'s own approval, a waiting draft, a post saved as
     caNothingOut($owner, $before);
 });
 
-it('ways around it: a link to themselves does not let the maker say yes for the client', function () {
+it('ways around it: nobody else says yes for the client through a link', function () {
     [$owner, $key] = caOwner($this);
-    $post = caDraft($owner, caAccount($owner), ['scheduled_at' => now()->addDays(5)]);
+    $account = caAccount($owner);
+    $other = caAccount($owner, null, ['name' => 'No approver']);
+    $post = caDraft($owner, $account, ['scheduled_at' => now()->addDays(5)]);
     $before = Credits::total($owner);
-    $link = bearer($this, $key)->postJson('/api/v1/social-approval-links', ['post_ids' => [$post->ulid], 'approver_email' => 'owner@studio.test'])
-        ->assertCreated()->json('data.id');
+    $link = fn (array $body) => bearer($this, $key)->postJson('/api/v1/social-approval-links', $body);
+    $dates = ['date_from' => '2026-11-20', 'date_to' => '2026-11-30'];
 
-    bearer($this, $key)->getJson("/api/v1/me/approvals/{$post->ulid}/preview?".http_build_query(['link' => $link, 'decision' => 'approve']))
+    foreach (['owner@studio.test', 'me+2@studio.test'] as $email) {
+        $link(['post_ids' => [$post->ulid], 'approver_email' => $email])->assertStatus(409)
+            ->assertJsonPath('code', 'client_approval_required')->assertJsonPath('client_approval.approver', 'Dina');
+        $link([...$dates, 'approver_email' => $email])->assertStatus(409)->assertJsonPath('code', 'client_approval_required');
+        $link([...$dates, 'approver_email' => $email, 'channel_ids' => [$account->ulid]])->assertStatus(409);
+    }
+    expect($post->fresh()->status->value)->toBe('draft')->and(SocialApprovalLink::query()->count())->toBe(0);
+
+    // The client themselves, or channels nobody approves: as before.
+    $link(['post_ids' => [$post->ulid], 'approver_email' => 'Dina@kopi.test'])->assertCreated();
+    $link([...$dates, 'approver_email' => 'me+2@studio.test', 'channel_ids' => [$other->ulid]])->assertCreated();
+    caNothingOut($owner, $before);
+});
+
+it('ways around it: a link made in the app to themselves is not approved through Claude either', function () {
+    [$owner, $key] = caOwner($this);
+    $post = caDraft($owner, caAccount($owner), ['status' => 'scheduled', 'approval' => 'client', 'scheduled_at' => now()->addDays(5)]);
+    $before = Credits::total($owner);
+    $link = SocialApprovalLink::create(['user_id' => $owner->id, 'title' => 'x', 'approver_email' => 'owner@studio.test']);
+    $link->posts()->attach($post->id);
+
+    bearer($this, $key)->getJson("/api/v1/me/approvals/{$post->ulid}/preview?".http_build_query(['link' => $link->ulid, 'decision' => 'approve']))
         ->assertStatus(409)->assertJsonPath('code', 'client_approval_required');
-    $token = ApprovalConfirmation::issue($owner, SocialApprovalLink::query()->where('ulid', $link)->sole(), $post->fresh(), 'approve', null);
-    bearer($this, $key)->postJson("/api/v1/me/approvals/{$post->ulid}/decision", ['link' => $link, 'decision' => 'approve', 'confirm_token' => $token])
+    $token = ApprovalConfirmation::issue($owner, $link, $post->fresh(), 'approve', null);
+    bearer($this, $key)->postJson("/api/v1/me/approvals/{$post->ulid}/decision", ['link' => $link->ulid, 'decision' => 'approve', 'confirm_token' => $token])
         ->assertStatus(409)->assertJsonPath('code', 'client_approval_required');
     expect($post->fresh()->approval->value)->toBe('client');
     caNothingOut($owner, $before);
+});
+
+it('a post the network would refuse is not sent to the client', function () {
+    [$owner, $key] = caOwner($this);
+    $post = caDraft($owner, caAccount($owner), ['media' => null]);
+    $token = caPreview($this, $key, $post, caAt())->assertJsonPath('data.problems.0.code', 'needs_media')->json('data.confirm_token');
+
+    caSend($this, $key, $post, ['scheduled_at' => caAt(), 'confirm_token' => $token])->assertStatus(422)->assertJsonPath('code', 'publish_preflight_failed');
+    bearer($this, $key)->postJson('/api/v1/social-posts/send-batch', ['posts' => [['post_id' => $post->ulid, 'scheduled_at' => caAt(), 'confirm_token' => $token]]])
+        ->assertStatus(409)->assertJsonPath('refused.0.code', 'publish_preflight_failed');
+    expect($post->fresh()->status->value)->toBe('draft')->and($post->fresh()->approval)->toBeNull();
+});
+
+it('a channel that needs reconnecting is said before the client is asked', function () {
+    [$owner, $key] = caOwner($this);
+    $account = caAccount($owner);
+    $post = caDraft($owner, $account);
+    $token = caPreview($this, $key, $post, caAt())->json('data.confirm_token');
+    $account->forceFill(['status' => 'disconnected'])->save();
+
+    caSend($this, $key, $post, ['scheduled_at' => caAt(), 'confirm_token' => $token])->assertStatus(422);
+    expect($post->fresh()->status->value)->toBe('draft');
+});
+
+it('try again: only the channels that failed decide who is asked', function () {
+    [$owner, $key] = caOwner($this);
+    $asks = caAccount($owner);
+    $free = caAccount($owner, null, ['name' => 'No approver']);
+    $post = SocialPost::factory()->for($owner)->create(['status' => 'published', 'provider_post_id' => 'post_p', 'scheduled_at' => null, 'approval' => null]);
+    $post->targets()->create(['social_account_id' => $asks->id, 'status' => 'published']);
+    $post->targets()->create(['social_account_id' => $free->id, 'status' => 'failed', 'fail_code' => 'network_rejected']);
+
+    bearer($this, $key)->getJson("/api/v1/social-posts/{$post->ulid}/retry-preview")->assertOk()->assertJsonPath('data.retryable', true);
 });
 
 it('who approves changed after the preview: nothing happens until the user sees a new one', function (?string $first, ?string $then) {

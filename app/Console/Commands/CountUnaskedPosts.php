@@ -14,7 +14,8 @@ use Illuminate\Console\Command;
  * who approves first (SharePlan::askingLabel). Counts only: it never changes
  * a post (Rizal, 24 Dec 2026: what is already scheduled stays as it is).
  * The numbers also go to PostHog, with no ids or names, so the owner's
- * reports see them without the server. Since that day it should only go down.
+ * reports see them without the server. It goes up only when a client gets an approver later,
+ * or a post is published from the app without them.
  */
 class CountUnaskedPosts extends Command
 {

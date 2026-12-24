@@ -107,6 +107,28 @@ describe('a client who approves first', () => {
     expect(out.next_step).not.toContain('All 2 are scheduled');
   });
 
+  it('schedule_posts: the hold failing, or a post changed meanwhile, is said as it is', async () => {
+    const posts = [{ post_id: P1, scheduled_at: AT }, { post_id: P2, scheduled_at: AT }];
+    const previews = { [`GET /social-posts/${P1}/send-preview`]: () => shown(P1, DINA), [`GET /social-posts/${P2}/send-preview`]: () => shown(P2, null) };
+    let client = await open({
+      ...previews,
+      'POST /social-posts/send-batch': () => ({ status: 409, body: { code: 'hold_failed', message: 'The posts for your client are still drafts: schedule them again. The other 1 are scheduled.', scheduled: [P2] } }),
+    });
+    await client.callTool({ name: 'schedule_posts', arguments: { posts } });
+    const failed = JSON.stringify(await client.callTool({ name: 'schedule_posts', arguments: { posts, confirm: true } }));
+    expect(failed).toContain('batch_failed');
+    expect(failed).toContain('details.scheduled');
+    expect(failed).not.toMatch(/nothing was (done|scheduled)/i);
+    await app!.close();
+    batchPreviews.clear();
+
+    client = await open({ ...previews, 'POST /social-posts/send-batch': () => ({ body: { data: { scheduled: [post(P2, { status: 'scheduled' })], skipped: [P1] } } }) });
+    await client.callTool({ name: 'schedule_posts', arguments: { posts } });
+    const out = payload(await client.callTool({ name: 'schedule_posts', arguments: { posts, confirm: true } }));
+    expect(out.not_scheduled).toEqual([P1]);
+    expect(out.next_step).toMatch(/^1 scheduled\. 1 not scheduled/);
+  });
+
   it('retry_post: not sent again; a new draft goes to the client', async () => {
     const client = await open({
       [`GET /social-posts/${P1}/retry-preview`]: () => ({

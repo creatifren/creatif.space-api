@@ -1058,6 +1058,11 @@ class SocialPostController extends Controller
             throw new NeedsPublishTime([$socialPost->ulid], 'scheduled_at');
         }
 
+        // What would stop the post is said now, not after the client's yes.
+        if ($asking !== null) {
+            SocialPostRelay::ensureUsable($socialPost);
+            $relay->preflight($socialPost);
+        }
         // The client is emailed about posts on their plan's link: there is one from now on.
         $link = $asking === null ? null : SharePlan::linkFor($asking);
 

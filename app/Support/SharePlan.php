@@ -8,6 +8,7 @@ use App\Models\SocialAccount;
 use App\Models\SocialApprovalLink;
 use App\Models\SocialPost;
 use App\Models\User;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -118,11 +119,47 @@ final class SharePlan
      */
     public static function askingLabel(SocialPost $post): ?ClientLabel
     {
+        return self::askingLabelOn($post->targets()->pluck('social_account_id')->all());
+    }
+
+    /**
+     * The same, for some accounts only (a retry sends the failed ones).
+     *
+     * @param  array<int, int|string>  $accountIds
+     */
+    public static function askingLabelOn(array $accountIds): ?ClientLabel
+    {
+        return self::askingOn($accountIds)->first();
+    }
+
+    /**
+     * Every client who approves first on any of these accounts, by name.
+     *
+     * @param  array<int, int|string>  $accountIds
+     * @return Collection<int, ClientLabel>
+     */
+    private static function askingOn(array $accountIds): Collection
+    {
         return ClientLabel::query()->real()
             ->whereNotNull('approver_email')->where('approver_email', '!=', '')
-            ->whereHas('accounts', fn ($q) => $q->whereIn('social_accounts.id', $post->targets()->select('social_account_id')))
+            ->whereHas('accounts', fn ($q) => $q->whereIn('social_accounts.id', $accountIds))
             ->orderBy('name')->orderBy('id')->get()
-            ->first(fn (ClientLabel $label) => self::labelAsks($label));
+            ->filter(fn (ClientLabel $label) => self::labelAsks($label))->values();
+    }
+
+    /**
+     * The client who approves first on these accounts, when $email is not
+     * theirs (nor another such client's there); null when that email may
+     * approve, or nobody has to.
+     *
+     * @param  array<int, int|string>  $accountIds
+     */
+    public static function clientOtherThan(array $accountIds, ?string $email): ?ClientLabel
+    {
+        $asking = self::askingOn($accountIds);
+        $email = mb_strtolower(trim((string) $email));
+
+        return $asking->contains(fn (ClientLabel $l) => mb_strtolower(trim((string) $l->approver_email)) === $email) ? null : $asking->first();
     }
 
     /**

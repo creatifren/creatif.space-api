@@ -4,7 +4,7 @@ import { idempotencyKey, V1Error, V1Unavailable } from '../v1.js';
 import { defineTool, describeTool, type ToolContext } from './define.js';
 import { ALT_RULE, altTextsInput } from './altText.js';
 import { pinterestBoardInput, pinterestOptionsOn } from './pinterest.js';
-import { shapePost, type V1Post } from './shape.js';
+import { displayStatus, shapePost, type V1Post } from './shape.js';
 
 /** A repeat of the same create_approval_link within this window gets the first link back. */
 const LINK_DEDUPE_MS = 10 * 60_000;
@@ -41,6 +41,7 @@ export interface SendPreview {
   credits: { price: number; from_topup: number; monthly_balance: number; topup_balance: number; can_afford: boolean };
   /** The client who approves first: the post waits for them instead of going out. */
   client_approval?: ClientApproval | null;
+  problems?: { account_id: string; platform: string; code: string; reason: string }[];
   /** Signed by the API: user + post + destinations + Credit price + who approves first, 10 minutes. */
   confirm_token?: string;
   confirm_expires_at?: string;
@@ -118,7 +119,7 @@ async function stillSending(ctx: ToolContext, postId: string, action: 'publish' 
   let post: { status: string; scheduled_at: string | null } = { status: 'unknown', scheduled_at: null };
   try {
     const { data } = await ctx.v1.get<{ data: V1Post }>(`/social-posts/${encodeURIComponent(postId)}`);
-    post = { status: data.status, scheduled_at: data.scheduled_at };
+    post = { status: displayStatus(data), scheduled_at: data.scheduled_at };
   } catch {
     /* status unknown for now */
   }
@@ -126,7 +127,7 @@ async function stillSending(ctx: ToolContext, postId: string, action: 'publish' 
     still_running: true,
     post_id: postId,
     ...post,
-    next_step: `The ${action === 'schedule' ? 'scheduling' : 'publish'} was accepted and is still going through (media upload to the networks can take a minute; the Credits are already held). Do not send it again or make a new preview. Wait about a minute, then call ${action === 'schedule' ? 'schedule_post' : 'publish_post'} again with the same post and confirm: true to get the final answer — it is never sent twice — or check get_post.`,
+    next_step: `The ${action === 'schedule' ? 'scheduling' : 'publish'} was accepted and is still going through (media upload to the networks can take a minute). Do not send it again or make a new preview. Wait about a minute, then call ${action === 'schedule' ? 'schedule_post' : 'publish_post'} again with the same post and confirm: true to get the final answer — it is never sent twice — or check get_post.`,
   };
 }
 
@@ -198,6 +199,8 @@ function previewResult(p: SendPreview, action: 'publish' | 'schedule', scheduled
     monthly_balance: p.credits.monthly_balance,
     topup_balance: p.credits.topup_balance,
     ...(client ? { waits_for: client } : {}),
+    // What a network would refuse as the post is now: the send answers the same.
+    ...(p.problems?.length ? { problems: p.problems.map((x) => ({ platform: x.platform, reason: x.reason })) } : {}),
     ...(blocked.length ? { blocked } : {}),
     next: client && action === 'publish'
       ? 'Nothing was sent. Tell the user who approves this post first, ask for a time, then call schedule_post with it: the post waits for the client and goes out at that time once they approve. Do not change the client or its approver to get it out.'

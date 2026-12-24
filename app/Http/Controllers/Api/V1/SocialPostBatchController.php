@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Enums\SocialPostApproval;
 use App\Enums\SocialPostStatus;
+use App\Exceptions\PublishPreflightFailed;
 use App\Http\Controllers\Controller;
 use App\Http\Middleware\CapTokenSends;
 use App\Http\Resources\SocialPostResource;
@@ -121,6 +122,14 @@ class SocialPostBatchController extends Controller
             PlanQuota::requireScheduleWindow($user, $at, "posts.{$i}.scheduled_at");
             // Past the relay's horizon is fine: held here, sent when close enough.
             SocialPostRelay::ensureUsable($post);
+            // What a network would refuse is said now, not after the client's yes.
+            if ($asking->has($post->ulid)) {
+                try {
+                    $relay->preflight($post);
+                } catch (PublishPreflightFailed $e) {
+                    $refused[] = ['post_id' => $post->ulid, 'code' => PublishPreflightFailed::CODE, 'message' => $e->getMessage()];
+                }
+            }
         }
         if ($refused !== []) {
             $stale = collect($refused)->every(fn ($r) => $r['code'] === 'preview_stale');

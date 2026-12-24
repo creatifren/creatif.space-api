@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Enums\SocialPostApproval;
 use App\Enums\SocialPostStatus;
 use App\Exceptions\AccountReconnectRequired;
+use App\Exceptions\ClientApprovalRequired;
 use App\Exceptions\NeedsPublishTime;
 use App\Exceptions\NotEnoughCredits;
 use App\Exceptions\PublishPreflightFailed;
@@ -26,6 +27,8 @@ use App\Support\PlanQuota;
 use App\Support\PlanScope;
 use App\Support\ProductEvents;
 use App\Support\RateLimitHeaders;
+use App\Support\SendConfirmation;
+use App\Support\SharePlan;
 use App\Support\SocialPostRelay;
 use App\Support\Workspace;
 use Illuminate\Database\Eloquent\Builder;
@@ -141,6 +144,16 @@ class SocialApprovalController extends Controller
         PlanQuota::requireQueueRoom($user, $posts->where('status', SocialPostStatus::Draft)->count(), 'post_ids');
         self::requireTimes($posts, 'post_ids');
 
+        // A connected app cannot have somebody else say yes for a client who approves first.
+        if (SendConfirmation::viaToken($request)) {
+            foreach ($posts as $post) {
+                $client = SharePlan::clientOtherThan($post->targets()->pluck('social_account_id')->all(), $validated['approver_email']);
+                if ($client !== null) {
+                    throw ClientApprovalRequired::otherApprover($client);
+                }
+            }
+        }
+
         $hours = $validated['expires_in_hours'] ?? null;
         $link = SocialApprovalLink::create([
             // The workspace's link, whoever on the team made it.
@@ -190,6 +203,19 @@ class SocialApprovalController extends Controller
         abort_unless(Workspace::canWrite($user), 403, 'Viewers cannot share posts for approval.');
         PlanQuota::requireApprovalClient($user, $validated['client_name'] ?? null, null, 'approver_email', $validated['approver_email']);
 
+        $scope = self::scopeFields($user, $validated);
+        // Its posts come and go, so for a plan every channel in it counts (see link()).
+        if (SendConfirmation::viaToken($request)) {
+            $accountIds = $scope['scope_account_ids']
+                ?? SocialAccount::query()->whereIn('user_id', self::workspaceIds($user))->pluck('id')->all();
+            foreach ($accountIds as $accountId) {
+                $client = SharePlan::clientOtherThan([$accountId], $validated['approver_email']);
+                if ($client !== null) {
+                    throw ClientApprovalRequired::otherApprover($client);
+                }
+            }
+        }
+
         $hours = $validated['expires_in_hours'] ?? null;
         $link = SocialApprovalLink::create([
             'user_id' => Workspace::owner($user)->id,
@@ -200,7 +226,7 @@ class SocialApprovalController extends Controller
             'visibility' => $validated['visibility'] ?? 'link',
             'approver_email' => $validated['approver_email'],
             'expires_at' => $hours ? now()->addHours($hours) : null,
-        ] + self::scopeFields($user, $validated));
+        ] + $scope);
 
         ProductEvents::approvalLinkCreated($link, PlanScope::posts($link)->count(), $hours);
 

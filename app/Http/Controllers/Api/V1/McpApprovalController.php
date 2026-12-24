@@ -132,8 +132,8 @@ class McpApprovalController extends Controller
             || Workspace::owner($request->user())->id !== $link->user_id) {
             return;
         }
-        $asking = SharePlan::askingLabel($post);
-        if ($asking !== null && mb_strtolower(trim((string) $asking->approver_email)) !== $link->approver_email) {
+        $asking = SharePlan::clientOtherThan($post->targets()->pluck('social_account_id')->all(), $link->approver_email);
+        if ($asking !== null) {
             throw ClientApprovalRequired::decidedByOwner($asking);
         }
     }

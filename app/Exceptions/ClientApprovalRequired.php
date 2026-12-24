@@ -49,6 +49,16 @@ class ClientApprovalRequired extends RuntimeException
         );
     }
 
+    /** An approval link through a connected app goes to the client who approves, nobody else. */
+    public static function otherApprover(ClientLabel $client): self
+    {
+        return new self(
+            'No link was made: '.self::who($client).' (client '.$client->name.') approves posts on these channels, so a link to another address cannot approve them.',
+            'Use the client\'s own Share plan link, or send this one to '.$client->approver_email.'. For a plan with several clients, name only this client\'s channels.',
+            $client,
+        );
+    }
+
     private static function who(ClientLabel $client): string
     {
         return $client->approver_name ?: (string) $client->approver_email;

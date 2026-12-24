@@ -4,7 +4,7 @@ import { ToolError, type ErrorCode } from '../errors.js';
 import { idempotencyKey, V1Error, V1Unavailable } from '../v1.js';
 import { defineTool, describeTool, type ToolContext } from './define.js';
 import { preview, waitingNote, type ClientApproval, type SendPreview } from './m2.js';
-import { shapePost, type V1Post } from './shape.js';
+import { displayStatus, shapePost, type V1Post } from './shape.js';
 
 /*
  * schedule_posts: up to 10 drafts scheduled together, all or none.
@@ -72,7 +72,7 @@ async function whereNow(ctx: ToolContext, posts: Item[]) {
     posts.map(async (p) => {
       try {
         const { data } = await ctx.v1.get<{ data: V1Post }>(`/social-posts/${encodeURIComponent(p.post_id)}`);
-        return { post_id: p.post_id, status: data.status, scheduled_at: data.scheduled_at };
+        return { post_id: p.post_id, status: displayStatus(data), scheduled_at: data.scheduled_at };
       } catch {
         return { post_id: p.post_id, status: 'unknown', scheduled_at: null };
       }
@@ -173,22 +173,27 @@ export const schedulePosts = defineTool({
     try {
       const body = { posts: posts.map((p) => ({ post_id: p.post_id, scheduled_at: p.scheduled_at, confirm_token: tokens[p.post_id] })) };
       // One key per confirm: a retried request is replayed, never a second batch.
-      const { data } = await ctx.v1.post<{ data: { scheduled: V1Post[]; client_approval?: Record<string, ClientApproval> } }>('/social-posts/send-batch', body, {
+      const { data } = await ctx.v1.post<{ data: { scheduled: V1Post[]; client_approval?: Record<string, ClientApproval>; skipped?: string[] } }>('/social-posts/send-batch', body, {
         idempotencyKey: idempotencyKey('send-batch', ctx.auth.extra.userUlid, JSON.stringify(body)),
         timeoutMs: BATCH_TIMEOUT_MS,
       });
       batchPreviews.forget(key);
       const waits = data.client_approval ?? {};
+      const skipped = data.skipped ?? [];
+      const left = skipped.length ? { not_scheduled: skipped } : {};
+      const leftNote = skipped.length ? ` ${skipped.length} not scheduled (not_scheduled): changed or deleted by the user in the meantime; tell them.` : '';
       if (Object.keys(waits).length) {
         const out = data.scheduled.length - Object.keys(waits).length;
         return {
           scheduled: data.scheduled.map((p) => ({ ...shapePost(p), ...(waits[p.id] ? { waits_for: waits[p.id] } : {}) })),
-          next_step: `${out ? `${out} ${out === 1 ? 'is' : 'are'} scheduled. ` : ''}The posts with waits_for are held for their client. ${[...new Map(Object.values(waits).map((w) => [w.client_id, waitingNote(w)])).values()].join(' ')}`,
+          ...left,
+          next_step: `${out ? `${out} ${out === 1 ? 'is' : 'are'} scheduled. ` : ''}The posts with waits_for are held for their client. ${[...new Map(Object.values(waits).map((w) => [w.client_id, waitingNote(w)])).values()].join(' ')}${leftNote}`,
         };
       }
       return {
         scheduled: data.scheduled.map((p) => shapePost(p)),
-        next_step: `All ${data.scheduled.length} are scheduled. Use get_post or list_posts status "scheduled" to follow delivery.`,
+        ...left,
+        next_step: `${skipped.length ? `${data.scheduled.length} scheduled.${leftNote}` : `All ${data.scheduled.length} are scheduled.`} Use get_post or list_posts status "scheduled" to follow delivery.`,
       };
     } catch (e) {
       // Too slow to answer, or this same confirm is still running: keep the preview (a repeat replays the answer).
@@ -217,6 +222,15 @@ export const schedulePosts = defineTool({
         not_enough_credits: ['insufficient_credits', 'Tell the user: top up Credits, or schedule fewer posts.'],
         not_found: ['not_found', 'Take draft ids from list_posts with status "draft", then call again.'],
       };
+      // The posts that go out by themselves are scheduled; only the client's did not make it.
+      if (code === 'hold_failed') {
+        throw new ToolError(
+          'batch_failed',
+          String(message ?? 'The posts for the client were not scheduled.'),
+          'Tell the user which posts are scheduled (details.scheduled, may be empty) and that the ones for their client are still drafts. Preview and schedule only those again.',
+          details,
+        );
+      }
       const mapped = typeof code === 'string' ? MAP[code] : undefined;
       // A post that did not come back yet: "nothing was scheduled" would be untrue. The API keeps taking it back.
       if (code === 'batch_failed' && Array.isArray(details.rollback_failed) && details.rollback_failed.length) {
