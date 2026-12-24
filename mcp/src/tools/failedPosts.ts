@@ -37,7 +37,8 @@ export const listFailedPosts = defineTool({
     const now = Date.now();
     const window = { from: new Date(now - DAYS * DAY).toISOString(), to: new Date(now).toISOString(), limit: 100 };
     const [failed, published] = await Promise.all([
-      v1.get<{ data: V1Post[] }>('/social-posts', { ...window, status: 'failed' }),
+      // Not approved in time can stop a post up to a week before its time: look that far ahead.
+      v1.get<{ data: V1Post[] }>('/social-posts', { ...window, to: new Date(now + 8 * DAY).toISOString(), status: 'failed' }),
       v1.get<{ data: V1Post[] }>('/social-posts', { ...window, status: 'published' }),
     ]);
 

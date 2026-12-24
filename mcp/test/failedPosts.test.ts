@@ -71,7 +71,8 @@ describe('list_failed_posts', () => {
     for (const c of calls) {
       expect(c.query.limit).toBe('100');
       const days = (Date.parse(c.query.to!) - Date.parse(c.query.from!)) / 86_400_000;
-      expect(days).toBeCloseTo(30, 3);
+      // Failed looks 8 days ahead too: a post not approved in time can stop before its slot.
+      expect(days).toBeCloseTo(c.query.status === 'failed' ? 38 : 30, 3);
     }
     expect(calls.every((c) => c.headers.get('x-mcp-tool') === 'list_failed_posts')).toBe(true);
   });
