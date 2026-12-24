@@ -1,6 +1,8 @@
 <?php
 
+use App\Enums\ActivityAction;
 use App\Jobs\ExpireUnapprovedPosts;
+use App\Models\Activity;
 use App\Models\ClientLabel;
 use App\Models\Handle;
 use App\Models\SocialAccount;
@@ -121,6 +123,42 @@ describe('Share plan', function () {
         $this->getJson('/api/v1/share/rizal/kopi-senja')->assertOk()->assertJsonPath('data.kind', 'share');
     });
 
+    it('starts a new plan as Post settings says, and leaves the plans that exist alone', function () {
+        [$owner, $label, $account] = v132Owner();
+        $this->actingAs($owner)->getJson("/api/v1/client-labels/{$label->ulid}/share")->assertJsonPath('data.ask_for_approval', true);
+
+        $this->patchJson('/api/v1/me/social-settings', ['approval_default' => false])->assertOk();
+        $this->getJson("/api/v1/client-labels/{$label->ulid}/share")->assertJsonPath('data.ask_for_approval', true);
+        $this->getJson("/api/v1/social-accounts/{$account->ulid}/share")->assertJsonPath('data.ask_for_approval', false);
+
+        // Turned on by hand, then the link is made again: the plan's own switch stays.
+        $this->patchJson("/api/v1/social-accounts/{$account->ulid}/share", ['ask_for_approval' => true])->assertJsonPath('data.ask_for_approval', true);
+        SocialApprovalLink::query()->where('kind', 'account')->update(['revoked_at' => now()]);
+        $this->getJson("/api/v1/social-accounts/{$account->ulid}/share")->assertJsonPath('data.ask_for_approval', true);
+    });
+
+    it('tells Compose the same as the plan will do, before the first link exists', function () {
+        [$owner, $label] = v132Owner();
+        $this->actingAs($owner)->getJson("/api/v1/client-labels/{$label->ulid}")->assertJsonPath('data.share_ask', true);
+
+        $this->patchJson('/api/v1/me/social-settings', ['approval_default' => false])->assertOk();
+        $this->getJson("/api/v1/client-labels/{$label->ulid}")->assertJsonPath('data.share_ask', false);
+        $this->getJson("/api/v1/client-labels/{$label->ulid}/share")->assertJsonPath('data.ask_for_approval', false);
+    });
+
+    it('never turns approval off on a plan whose post already waits for the client', function () {
+        [$owner, $label, $account] = v132Owner();
+        $post = v132Post($owner, $account);
+        $this->actingAs($owner)->patchJson('/api/v1/me/social-settings', ['approval_default' => false])->assertOk();
+
+        $this->getJson("/api/v1/client-labels/{$label->ulid}")->assertJsonPath('data.share_ask', true);
+        $this->getJson("/api/v1/client-labels/{$label->ulid}/share")->assertJsonPath('data.ask_for_approval', true);
+
+        $dewi = User::factory()->create(['email' => 'dewi@kopi.test']);
+        $res = $this->actingAs($dewi, 'web')->getJson('/api/v1/share/rizal/kopi-senja')->assertOk();
+        expect(collect($res->json('data.posts'))->firstWhere('id', $post->ulid)['decidable'])->toBeTrue();
+    });
+
     it('is view only when Ask for approval is off', function () {
         [$owner, $label, $account] = v132Owner();
         $post = v132Post($owner, $account);
@@ -211,6 +249,73 @@ describe('not approved in time', function () {
         (new ExpireUnapprovedPosts)->handle();
 
         expect($post->refresh()->status->value)->toBe('scheduled');
+    });
+
+    it('goes back to the approver when a late post gets a new time', function (string $approval) {
+        [$owner, $label, $account] = v132Owner();
+        SharePlan::linkFor($label);
+        $post = v132Post($owner, $account, ['approval' => $approval, 'scheduled_at' => now()->subMinute()]);
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('failed');
+
+        // Without a time it says what to do.
+        $this->actingAs($owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['caption' => 'New words'])
+            ->assertStatus(422)->assertJsonPath('code', 'needs_new_time');
+
+        $this->actingAs($owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['scheduled_at' => now()->addHours(3)->toIso8601String()])
+            ->assertOk()->assertJsonPath('data.status', 'scheduled');
+        expect($post->refresh()->approval->value)->toBe($approval === 'revision' ? 'client' : $approval)
+            ->and($post->fail_reason)->toBeNull()
+            ->and($post->failure_notified_at)->toBeNull();
+
+        if ($approval !== 'awaiting') {
+            expect($post->versions()->where('kind', 'resent')->count())->toBe(1);
+        }
+        expect(Activity::query()->where('action', ActivityAction::PostReschedule->value)->where('subject_id', $post->ulid)->count())->toBe(1);
+
+        // It waits until its new time, and a second miss is told again.
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('scheduled');
+        $this->travel(4)->hours();
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('failed')
+            ->and($post->failure_notified_at)->not->toBeNull();
+    })->with(['client', 'awaiting', 'revision']);
+
+    it('takes the edits sent along with the new time', function () {
+        [$owner, $label, $account] = v132Owner();
+        SharePlan::linkFor($label);
+        $post = v132Post($owner, $account, ['caption' => 'Old words', 'first_comment' => '#old', 'scheduled_at' => now()->subMinute()]);
+        (new ExpireUnapprovedPosts)->handle();
+
+        $this->actingAs($owner)->patchJson("/api/v1/social-posts/{$post->ulid}", [
+            'scheduled_at' => now()->addHours(3)->toIso8601String(), 'caption' => 'New words', 'first_comment' => '#new',
+        ])->assertOk();
+
+        expect($post->refresh()->status->value)->toBe('scheduled')
+            ->and($post->caption)->toBe('New words')
+            ->and($post->first_comment)->toBe('#new');
+    });
+
+    it('keeps the time when it was stopped a day early', function () {
+        [$owner, $label, $account] = v132Owner();
+        SharePlan::linkFor($label);
+        $post = v132Post($owner, $account, ['scheduled_at' => now()->addDays(3)]);
+        $this->travel(50)->hours();
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('failed');
+
+        $this->actingAs($owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['scheduled_at' => $post->scheduled_at->toIso8601String()])->assertOk();
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->refresh()->status->value)->toBe('scheduled');
+    });
+
+    it('does not reopen a post the network refused', function () {
+        [$owner, , $account] = v132Owner();
+        $post = v132Post($owner, $account, ['status' => 'failed', 'approval' => 'approved', 'fail_reason' => 'The network refused it.']);
+
+        $this->actingAs($owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['scheduled_at' => now()->addDay()->toIso8601String()])->assertStatus(422);
+        expect($post->refresh()->status->value)->toBe('failed');
     });
 
     it('stops an old waiting post whose time passed, but not an approved one', function () {

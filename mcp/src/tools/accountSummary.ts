@@ -119,7 +119,7 @@ export const getAccountSummary = defineTool({
     if (out.limits.connected_accounts?.left === 0) next.push('The plan has no room for another channel: disconnect one first.');
     if (out.limits.queued_posts?.left === 0) next.push('The queue is full: wait for posts to go out before scheduling more.');
     if (c && c.total <= 0) next.push('No Credits left: sending waits for more Credits or the monthly reset (credits.resets_at). Drafts are still free.');
-    if (out.failed_posts > 0) next.push(`${out.failed_posts} post${out.failed_posts === 1 ? '' : 's'} failed to publish in the last 30 days: list_failed_posts shows why, then retry_post.`);
+    if (out.failed_posts > 0) next.push(`${out.failed_posts} post${out.failed_posts === 1 ? '' : 's'} failed to publish in the last 30 days: list_failed_posts shows why and what to do.`);
     if (out.approvals.changes_requested > 0) next.push(`${out.approvals.changes_requested} post${out.approvals.changes_requested === 1 ? '' : 's'} came back with changes requested: get_post shows the client's comments, update_post to fix.`);
     if (out.approvals.waiting > 0) next.push(`${out.approvals.waiting} post${out.approvals.waiting === 1 ? ' is' : 's are'} waiting for approval: check_approval_status, or send_approval_reminder to nudge the client.`);
     if (storage.percent_used !== null && storage.percent_used >= 90) next.push('Media storage is 90% used or more: see get_storage_usage before uploading.');

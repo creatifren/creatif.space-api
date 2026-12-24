@@ -253,6 +253,25 @@ describe('update_post', () => {
     expect(app!.v1.calls.map((c) => c.method)).toEqual(['GET']);
   });
 
+  it('a post not approved in time takes a new time, and only with one', async () => {
+    const late = { status: 'failed', approval: 'client', fail_reason: 'Not approved in time — it was still waiting for approval when its deadline passed.' };
+    const routes = {
+      [`GET /social-posts/${POST}`]: () => ({ body: { data: post(POST, late) } }),
+      [`PATCH /social-posts/${POST}`]: ({ body }: { body: unknown }) => ({ body: { data: post(POST, { status: 'scheduled', approval: 'client', ...(body as object) }) } }),
+    };
+    const res = await call('update_post', { post_id: POST, scheduled_at: FUTURE }, routes, TOKEN_ALL);
+    expect(app!.v1.calls[1]).toMatchObject({ method: 'PATCH', body: { scheduled_at: FUTURE } });
+    expect(payload(res).post.status).toBe('waiting_for_approval');
+  });
+
+  it('a post not approved in time: words alone are refused with what to do', async () => {
+    const res = await call('update_post', { post_id: POST, caption: 'x' }, {
+      [`GET /social-posts/${POST}`]: () => ({ body: { data: post(POST, { status: 'failed', approval: 'client', fail_reason: 'Not approved in time — …' }) } }),
+    });
+    expect(payload(res).error).toMatchObject({ code: 'not_editable' });
+    expect(payload(res).error.next_step).toContain('scheduled_at');
+  });
+
   it('maps the API refusal (409 not_editable) too', async () => {
     const res = await call('update_post', { post_id: POST, caption: 'x' }, {
       [`GET /social-posts/${POST}`]: () => ({ body: { data: post(POST, { status: 'draft' }) } }),
