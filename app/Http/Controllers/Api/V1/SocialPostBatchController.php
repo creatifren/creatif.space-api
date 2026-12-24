@@ -243,7 +243,7 @@ class SocialPostBatchController extends Controller
         $gone = [];
         $waiting = [];
         try {
-            DB::transaction(function () use ($held, $posts, &$waiting, &$gone): void {
+            DB::transaction(function () use ($held, $posts, $asking, &$waiting, &$gone): void {
                 $waiting = $gone = [];
                 foreach ($held as $item) {
                     // Read again: sending the others can take minutes, and the owner may have sent or deleted this one.
@@ -259,6 +259,8 @@ class SocialPostBatchController extends Controller
                         'approval' => SocialPostApproval::Client,
                         'status' => SocialPostStatus::Scheduled,
                         'client_platform' => ProductEvents::platform() ?? $post->client_platform,
+                        // Only this client answers it, on any link (SharePlan::mayAnswer).
+                        'raw_payload' => $asking->has($post->ulid) ? SharePlan::waitsFor($asking[$post->ulid]) : null,
                     ]);
                     $waiting[] = $post;
                 }

@@ -29,6 +29,7 @@ use App\Support\ProductEvents;
 use App\Support\PublicFooter;
 use App\Support\PublishFailure;
 use App\Support\ScheduleHorizon;
+use App\Support\SharePlan;
 use App\Support\SocialPostRelay;
 use App\Support\Workspace;
 use Illuminate\Http\Client\RequestException;
@@ -206,6 +207,9 @@ class PublicApprovalController extends Controller
 
         // Free: only posts inside the scheduling window can be decided yet.
         $window = PlanScope::decidability($link, $socialPost);
+        if (! $window['decidable'] && ! SharePlan::mayAnswer($link, $socialPost)) {
+            return response()->json(['message' => 'Somebody else approves this post.', 'reason' => 'other_approver'], 422);
+        }
         if (! $window['decidable']) {
             return response()->json([
                 'message' => 'This post can be decided closer to its date.',

@@ -167,6 +167,9 @@ class SocialApprovalController extends Controller
             'expires_at' => $hours ? now()->addHours($hours) : null,
         ]);
         $link->posts()->attach($posts->pluck('id'));
+        if (! SendConfirmation::viaToken($request)) {
+            SharePlan::releaseFromClient($posts->pluck('id'));
+        }
         SocialPost::query()->whereIn('id', $posts->pluck('id'))
             ->update(['approval' => SocialPostApproval::Client->value, 'status' => SocialPostStatus::Scheduled->value]);
         ProductEvents::approvalLinkCreated($link, $posts->count(), $hours);
@@ -207,7 +210,7 @@ class SocialApprovalController extends Controller
         // Its posts come and go, so for a plan every channel in it counts (see link()).
         if (SendConfirmation::viaToken($request)) {
             $accountIds = $scope['scope_account_ids']
-                ?? SocialAccount::query()->whereIn('user_id', self::workspaceIds($user))->pluck('id')->all();
+                ?? SocialAccount::query()->whereIn('user_id', self::workspaceIds($user))->usable()->pluck('id')->all();
             foreach ($accountIds as $accountId) {
                 $client = SharePlan::clientOtherThan([$accountId], $validated['approver_email']);
                 if ($client !== null) {

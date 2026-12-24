@@ -249,6 +249,60 @@ it('ways around it: nobody else says yes for the client through a link', functio
     caNothingOut($owner, $before);
 });
 
+it('ways around it: a held post is answered by its own client only, on any link', function (string $way) {
+    [$owner, $key] = caOwner($this);
+    $dina = caAccount($owner);
+    // Another client of the owner's, approved by the owner themselves.
+    $own = caAccount($owner, 'owner@studio.test', ['name' => 'Zeta', 'approver_name' => 'Me']);
+    $open = caAccount($owner, null, ['name' => 'No approver']);
+    $post = caDraft($owner, $dina);
+    foreach ([$own, $open] as $a) {
+        $post->targets()->create(['social_account_id' => $a->id, 'status' => 'pending']);
+    }
+    $before = Credits::total($owner);
+    $at = caAt();
+    $token = caPreview($this, $key, $post, $at)->assertJsonPath('data.client_approval.approver', 'Dina')->json('data.confirm_token');
+    $way === 'batch'
+        ? bearer($this, $key)->postJson('/api/v1/social-posts/send-batch', ['posts' => [['post_id' => $post->ulid, 'scheduled_at' => $at, 'confirm_token' => $token]]])->assertOk()
+        : caSend($this, $key, $post, ['scheduled_at' => $at, 'confirm_token' => $token])->assertOk();
+
+    // A fixed link to the other client's address, or a new client on Dina's channel: refused, or no use.
+    bearer($this, $key)->postJson('/api/v1/social-approval-links', ['post_ids' => [$post->ulid], 'approver_email' => 'owner@studio.test'])->assertStatus(409);
+    // A plan over a channel nobody approves also shows this post.
+    $plan = bearer($this, $key)->postJson('/api/v1/social-approval-links', [
+        'date_from' => '2026-11-20', 'date_to' => '2026-12-10', 'approver_email' => 'me+2@studio.test', 'channel_ids' => [$open->ulid],
+    ])->assertCreated()->json('data.id');
+    $second = User::query()->findOrFail(User::factory()->create(['email' => 'me+2@studio.test'])->id);
+    app('auth')->forgetGuards();
+    $link = SocialApprovalLink::query()->where('ulid', $plan)->sole();
+    $web = $this->actingAs($second, 'web')->flushHeaders();
+    $web->postJson("/api/v1/a/{$link->token}/posts/{$post->ulid}/decision", ['decision' => 'approve'])->assertStatus(422)->assertJsonPath('reason', 'other_approver');
+    $web->postJson("/api/v1/a/{$link->token}/approve-all", ['post_ids' => [$post->ulid]])->assertStatus(422);
+    expect($post->fresh()->approval->value)->toBe('client');
+    caNothingOut($owner, $before);
+
+    // Dina still can.
+    $dinas = SocialApprovalLink::query()->where('approver_email', 'dina@kopi.test')->sole();
+    $client = User::query()->findOrFail(User::factory()->create(['email' => 'dina@kopi.test'])->id);
+    app('auth')->forgetGuards();
+    $this->actingAs($client, 'web')->postJson("/api/v1/a/{$dinas->token}/posts/{$post->ulid}/decision", ['decision' => 'approve'])->assertOk();
+    expect($post->fresh()->approval->value)->toBe('approved');
+})->with(['single', 'batch']);
+
+it('the owner can still send a held post to somebody else by hand, in the app', function () {
+    [$owner, $key] = caOwner($this);
+    $post = caDraft($owner, caAccount($owner));
+    $at = caAt();
+    caSend($this, $key, $post, ['scheduled_at' => $at, 'confirm_token' => caPreview($this, $key, $post, $at)->json('data.confirm_token')])->assertOk();
+
+    app('auth')->forgetGuards();
+    $token = SocialApprovalLink::query()->where('ulid', $this->flushHeaders()->actingAs($owner, 'web')
+        ->postJson('/api/v1/social-approval-links', ['post_ids' => [$post->ulid], 'approver_email' => 'budi@kopi.test'])->assertCreated()->json('data.id'))->sole()->token;
+    $budi = User::query()->findOrFail(User::factory()->create(['email' => 'budi@kopi.test'])->id);
+    app('auth')->forgetGuards();
+    $this->actingAs($budi, 'web')->postJson("/api/v1/a/{$token}/posts/{$post->ulid}/decision", ['decision' => 'approve'])->assertOk();
+});
+
 it('ways around it: a link made in the app to themselves is not approved through Claude either', function () {
     [$owner, $key] = caOwner($this);
     $post = caDraft($owner, caAccount($owner), ['status' => 'scheduled', 'approval' => 'client', 'scheduled_at' => now()->addDays(5)]);

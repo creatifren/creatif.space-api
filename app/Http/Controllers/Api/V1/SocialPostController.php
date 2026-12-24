@@ -1073,6 +1073,8 @@ class SocialPostController extends Controller
             'approval' => isset($validated['approval']) ? SocialPostApproval::from($validated['approval']) : null,
             // Where it was sent from, for post_published (fired later, by a webhook or job).
             'client_platform' => ProductEvents::platform() ?? $socialPost->client_platform,
+            // Only this client answers it, on any link (SharePlan::mayAnswer).
+            'raw_payload' => $asking === null ? null : SharePlan::waitsFor($asking),
         ]);
 
         if ($socialPost->held()) {

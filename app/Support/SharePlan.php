@@ -149,17 +149,57 @@ final class SharePlan
 
     /**
      * The client who approves first on these accounts, when $email is not
-     * theirs (nor another such client's there); null when that email may
-     * approve, or nobody has to.
+     * theirs; null when it is, or when nobody has to approve. Only that one
+     * client counts, not another one on the same accounts.
      *
      * @param  array<int, int|string>  $accountIds
      */
     public static function clientOtherThan(array $accountIds, ?string $email): ?ClientLabel
     {
-        $asking = self::askingOn($accountIds);
-        $email = mb_strtolower(trim((string) $email));
+        $first = self::askingLabelOn($accountIds);
 
-        return $asking->contains(fn (ClientLabel $l) => mb_strtolower(trim((string) $l->approver_email)) === $email) ? null : $asking->first();
+        return $first === null || self::isApprover($first, $email) ? null : $first;
+    }
+
+    private static function isApprover(ClientLabel $label, ?string $email): bool
+    {
+        return mb_strtolower(trim((string) $label->approver_email)) === mb_strtolower(trim((string) $email));
+    }
+
+    /** Kept in a held post's raw_payload (empty until the relay has it): the client a connected app held it for. */
+    private const WAITS_FOR = 'waits_for';
+
+    /** @return array<string, string> raw_payload for a post held for this client */
+    public static function waitsFor(ClientLabel $label): array
+    {
+        return [self::WAITS_FOR => $label->ulid];
+    }
+
+    /**
+     * May this link's approver answer for this post? A post a connected app
+     * held for a client is answered by that client only, on whichever link
+     * it shows: a plan to somebody else can hold it too. Everything held in
+     * the app is as before, and so is a post whose client is gone or no
+     * longer approves.
+     */
+    public static function mayAnswer(SocialApprovalLink $link, SocialPost $post): bool
+    {
+        $client = $post->raw_payload[self::WAITS_FOR] ?? null;
+        $label = is_string($client) ? ClientLabel::query()->real()->where('ulid', $client)->first() : null;
+
+        return $label === null || (string) $label->approver_email === '' || ! self::labelAsks($label)
+            || self::isApprover($label, $link->approver_email);
+    }
+
+    /**
+     * The owner sends these posts to somebody by hand, in the app: their choice.
+     *
+     * @param  iterable<int>  $postIds
+     */
+    public static function releaseFromClient(iterable $postIds): void
+    {
+        SocialPost::query()->whereIn('id', collect($postIds)->all())->whereNull('provider_post_id')
+            ->whereNotNull('raw_payload->'.self::WAITS_FOR)->update(['raw_payload' => null]);
     }
 
     /**
