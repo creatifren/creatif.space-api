@@ -300,10 +300,21 @@ class SocialPostController extends Controller
         }
 
         $approval = isset($validated['approval']) ? SocialPostApproval::from($validated['approval']) : null;
+        $draft = (bool) ($validated['draft'] ?? false);
+        // A client who approves first is asked, like in send(): with a time
+        // the post waits for them, without one nothing is published.
+        $asking = $draft || $approval !== null ? null : SharePlan::askingLabelOn(
+            $user->socialAccounts()->whereIn('ulid', $validated['account_ids'] ?? [])->pluck('id')->all(),
+        );
+        if ($asking !== null) {
+            if (! isset($validated['scheduled_at'])) {
+                throw ClientApprovalRequired::needsTime($asking);
+            }
+            $approval = SocialPostApproval::Client;
+        }
         if ($approval === SocialPostApproval::Client) {
             PlanQuota::requireClientApprovals($user);
         }
-        $draft = (bool) ($validated['draft'] ?? false);
         $validated['caption'] = (string) ($validated['caption'] ?? '');
         $ids = array_values(array_unique($validated['account_ids'] ?? []));
         if ($draft && trim($validated['caption']) === '' && ($validated['media'] ?? []) === []) {
@@ -368,6 +379,9 @@ class SocialPostController extends Controller
                     .' — top up, or send to fewer accounts.',
             ]);
         }
+
+        // The client is emailed about posts on their plan's link: there is one from now on.
+        $link = $asking === null ? null : SharePlan::linkFor($asking);
 
         // The post's public ulid doubles as the provider external_id, so a
         // webhook can find the row even before provider_post_id lands.
@@ -468,6 +482,7 @@ class SocialPostController extends Controller
         });
 
         return (new SocialPostResource($post->load('targets.account')))
+            ->additional($asking === null ? [] : ['client_approval' => SharePlan::approvalInfo($asking, $link)])
             ->response()
             ->setStatusCode(201);
     }
@@ -1002,12 +1017,13 @@ class SocialPostController extends Controller
         // editor's own approval step either; the editor in the app can.
         //
         // And a post whose client approves first waits for them, whatever a
-        // connected app asks for (Rizal, 24 Dec 2026): the app's own Compose
-        // asks for it by itself. The user still confirms the preview below,
-        // which said so.
+        // connected app asks for (Rizal, 24 Dec 2026), and in the app when
+        // the send did not ask (Publish now, or a screen opened before the
+        // client approved first; Rizal, 25 Dec 2026). A connected app's user
+        // still confirms the preview below, which said so.
         $viaToken = SendConfirmation::viaToken($request);
-        $asking = $viaToken ? SharePlan::askingLabel($socialPost) : null;
         $unasked = ! isset($validated['approval']);
+        $asking = $viaToken || $unasked ? SharePlan::askingLabel($socialPost) : null;
         if ($asking !== null) {
             $validated['approval'] = SocialPostApproval::Client->value;
         }
@@ -1073,8 +1089,8 @@ class SocialPostController extends Controller
             'approval' => isset($validated['approval']) ? SocialPostApproval::from($validated['approval']) : null,
             // Where it was sent from, for post_published (fired later, by a webhook or job).
             'client_platform' => ProductEvents::platform() ?? $socialPost->client_platform,
-            // Only this client answers it, on any link (SharePlan::mayAnswer).
-            'raw_payload' => $asking === null ? null : SharePlan::waitsFor($asking),
+            // Held through a connected app: only this client answers it, on any link (SharePlan::mayAnswer).
+            'raw_payload' => $asking === null || ! $viaToken ? null : SharePlan::waitsFor($asking),
         ]);
 
         if ($socialPost->held()) {

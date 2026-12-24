@@ -8,8 +8,8 @@ use Illuminate\Http\JsonResponse;
 use RuntimeException;
 
 /**
- * A connected app or API key asked to send a post whose client approves
- * first, in a way that cannot wait for them (publish now, a retry, or a
+ * A send, in the app or through a connected one, of a post whose client
+ * approves first, in a way that cannot wait for them (publish now, a retry, or a
  * yes in their place). 409: nothing went out, who is asked, what to do.
  */
 class ClientApprovalRequired extends RuntimeException

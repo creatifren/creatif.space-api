@@ -439,13 +439,66 @@ it('picks the client the app picks: the first by name that asks, on any of the p
     expect(SharePlan::askingLabel($post)?->name)->toBe('Mitra');
 });
 
-it('the app itself is unchanged: it asks for the client\'s approval by its own', function () {
+it('in the app: Publish now waits for a client who approves first, a new post and a draft', function () {
     [$owner] = caOwner($this);
-    $post = caDraft($owner, caAccount($owner));
+    $account = caAccount($owner);
+    $post = caDraft($owner, $account);
+    $before = Credits::total($owner);
+    $count = SocialPost::query()->count();
+    $web = $this->flushHeaders()->actingAs($owner, 'web');
 
-    $this->flushHeaders()->actingAs($owner, 'web')->postJson("/api/v1/social-posts/{$post->ulid}/send", ['scheduled_at' => caAt()])
-        ->assertOk()->assertJsonPath('data.approval', null);
-    expect($post->fresh()->provider_post_id)->not->toBeNull();
+    $web->postJson("/api/v1/social-posts/{$post->ulid}/send", [])
+        ->assertStatus(409)->assertJsonPath('code', 'client_approval_required')->assertJsonPath('client_approval.approver', 'Dina');
+    $web->postJson('/api/v1/social-posts', ['caption' => 'New', 'account_ids' => [$account->ulid], 'media' => [['url' => 'https://x.test/a.jpg']]])
+        ->assertStatus(409)->assertJsonPath('code', 'client_approval_required');
+    expect($post->fresh()->status->value)->toBe('draft')->and(SocialPost::query()->count())->toBe($count);
+    caNothingOut($owner, $before);
+});
+
+it('in the app: with a time it waits, also from a screen that did not ask', function (string $way) {
+    [$owner] = caOwner($this);
+    $account = caAccount($owner);
+    $before = Credits::total($owner);
+    $web = $this->flushHeaders()->actingAs($owner, 'web');
+    if ($way === 'new') {
+        $id = $web->postJson('/api/v1/social-posts', ['caption' => 'New', 'account_ids' => [$account->ulid], 'media' => [['url' => 'https://x.test/a.jpg']], 'scheduled_at' => caAt()])
+            ->assertCreated()->assertJsonPath('client_approval.approver', 'Dina')->json('data.id');
+        $post = SocialPost::query()->where('ulid', $id)->sole();
+    } else {
+        $post = caDraft($owner, $account);
+        $way === 'draft'
+            ? $web->postJson("/api/v1/social-posts/{$post->ulid}/send", ['scheduled_at' => caAt()])->assertOk()->assertJsonPath('data.approval', 'client')
+            : $web->postJson('/api/v1/social-posts/send-batch', ['posts' => [['post_id' => $post->ulid, 'scheduled_at' => caAt()]]])->assertOk();
+    }
+
+    $post->refresh();
+    expect($post->status->value)->toBe('scheduled')->and($post->approval->value)->toBe('client')->and($post->provider_post_id)->toBeNull()
+        ->and($post->raw_payload)->toBeNull();
+    expect(SocialApprovalLink::query()->where('approver_email', 'dina@kopi.test')->count())->toBe(1);
+    caNothingOut($owner, $before);
+})->with(['new', 'draft', 'batch']);
+
+it('in the app: try again waits too, unless the client had approved it', function (?string $approval, ?string $by, int $status) {
+    [$owner] = caOwner($this);
+    $post = SocialPost::factory()->for($owner)->create(['status' => 'failed', 'provider_post_id' => 'post_f', 'scheduled_at' => null, 'approval' => $approval, 'approval_by' => $by, 'caption' => 'x']);
+    $post->targets()->create(['social_account_id' => caAccount($owner)->id, 'status' => 'failed', 'fail_code' => 'network_rejected']);
+
+    $this->flushHeaders()->actingAs($owner, 'web')->getJson("/api/v1/social-posts/{$post->ulid}/retry-preview")->assertOk()->assertJsonPath('data.retryable', $status === 200);
+    $this->postJson("/api/v1/social-posts/{$post->ulid}/retry")->assertStatus($status);
+    $status === 200 ? Http::assertSentCount(1) : Http::assertNothingSent();
+})->with(['never approved' => [null, null, 409], 'approved' => ['approved', 'Dina', 200], 'approved, then it could not be sent' => [null, 'Dina', 200]]);
+
+it('in the app: clients who do not approve publish right away as before', function () {
+    [$owner] = caOwner($this);
+    $account = caAccount($owner, null);
+    $post = caDraft($owner, $account);
+    $web = $this->flushHeaders()->actingAs($owner, 'web');
+
+    $web->postJson("/api/v1/social-posts/{$post->ulid}/send", [])->assertOk()->assertJsonPath('data.approval', null)->assertJsonMissingPath('client_approval');
+    $web->postJson('/api/v1/social-posts', ['caption' => 'New', 'account_ids' => [$account->ulid], 'media' => [['url' => 'https://x.test/a.jpg']]])
+        ->assertCreated()->assertJsonPath('data.approval', null);
+    Http::assertSentCount(2);
+    expect(SocialApprovalLink::query()->count())->toBe(0);
 });
 
 it('counts what was scheduled before without the client, and changes nothing', function () {

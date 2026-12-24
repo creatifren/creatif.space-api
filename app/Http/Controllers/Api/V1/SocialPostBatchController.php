@@ -34,8 +34,8 @@ use Throwable;
  *
  * `approval: client` holds that post for its client, as a single send with
  * it does: nothing goes to the relay and nothing is charged until the yes.
- * From a connected app or API key, a post whose client approves first is
- * held without asking (Rizal, 24 Dec 2026).
+ * A post whose client approves first is held without asking (Rizal, 24 and
+ * 25 Dec 2026).
  * Those are held last, together, once every other post is handed over.
  *
  * Everything a single send checks is checked for every post first —
@@ -93,9 +93,10 @@ class SocialPostBatchController extends Controller
         // 1. Check everything before sending anything.
         $byToken = SendConfirmation::viaToken($request);
         // Held for the client: sends nothing, so it needs no preview token and no Credits yet.
-        // A connected app does not have to ask: a post whose client approves first waits for them (as send() does).
-        $asking = $byToken ? $posts->toBase()->map(fn (SocialPost $p) => SharePlan::askingLabel($p))->filter() : collect();
+        // Nobody has to ask: a post whose client approves first waits for them (as send() does).
         $asked = fn (array $item): bool => ($item['approval'] ?? null) === SocialPostApproval::Client->value;
+        $said = $byToken ? [] : $items->filter($asked)->pluck('post_id')->all();
+        $asking = $posts->toBase()->except($said)->map(fn (SocialPost $p) => SharePlan::askingLabel($p))->filter();
         [$held, $sending] = $items->partition(fn (array $item) => $asked($item) || $asking->has($item['post_id']));
         if ($held->isNotEmpty()) {
             PlanQuota::requireClientApprovals($user);
@@ -243,7 +244,7 @@ class SocialPostBatchController extends Controller
         $gone = [];
         $waiting = [];
         try {
-            DB::transaction(function () use ($held, $posts, $asking, &$waiting, &$gone): void {
+            DB::transaction(function () use ($held, $posts, $asking, $byToken, &$waiting, &$gone): void {
                 $waiting = $gone = [];
                 foreach ($held as $item) {
                     // Read again: sending the others can take minutes, and the owner may have sent or deleted this one.
@@ -259,8 +260,8 @@ class SocialPostBatchController extends Controller
                         'approval' => SocialPostApproval::Client,
                         'status' => SocialPostStatus::Scheduled,
                         'client_platform' => ProductEvents::platform() ?? $post->client_platform,
-                        // Only this client answers it, on any link (SharePlan::mayAnswer).
-                        'raw_payload' => $asking->has($post->ulid) ? SharePlan::waitsFor($asking[$post->ulid]) : null,
+                        // Held through a connected app: only this client answers it, on any link (SharePlan::mayAnswer).
+                        'raw_payload' => $byToken && $asking->has($post->ulid) ? SharePlan::waitsFor($asking[$post->ulid]) : null,
                     ]);
                     $waiting[] = $post;
                 }
