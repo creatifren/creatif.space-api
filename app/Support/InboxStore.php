@@ -11,6 +11,7 @@ use App\Models\SocialConversation;
 use App\Models\SocialMessage;
 use App\Models\SocialPost;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Cache;
 use Throwable;
 
@@ -187,7 +188,7 @@ class InboxStore
     /**
      * @param  array<string, mixed>  $c  a provider Conversation
      */
-    public static function upsertConversation(SocialAccount $account, array $c): SocialConversation
+    public static function upsertConversation(SocialAccount $account, array $c, bool $again = false): SocialConversation
     {
         $contact = (array) ($c['contact'] ?? []);
         $conversation = SocialConversation::query()->firstOrNew([
@@ -220,7 +221,19 @@ class InboxStore
         $conversation->status ??= SocialConversation::OPEN;
         // The list is ordered (and cursor-paged) on this; never leave it null.
         $conversation->last_message_at ??= now();
-        $conversation->save();
+
+        try {
+            $conversation->save();
+        } catch (UniqueConstraintViolationException $e) {
+            // Two webhooks of a new thread, or a webhook and the hourly sync,
+            // both saw no row, and the later one failed (24 times in 21 days).
+            // The row is there now: update that one.
+            if ($again) {
+                throw $e;
+            }
+
+            return self::upsertConversation($account, $c, true);
+        }
 
         return $conversation;
     }
