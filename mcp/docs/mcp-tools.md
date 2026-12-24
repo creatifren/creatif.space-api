@@ -253,6 +253,8 @@ When to use: after create_approval_link, to follow the client’s decisions. Giv
 
 Example: check_approval_status { "link_id": "01JL…" } → { link, posts: [{ id, approval, approval_by, approval_at, open_feedback }] }
 
+A post the client did not approve in time does not go out: it reads status "failed" with not_approved_in_time true. Give it a new time with update_post (scheduled_at) and it waits for the same approver again; retry_post does not work on it.
+
 Errors → next step: invalid_input → pass exactly one of post_id or link_id; not_found → post ids come from list_posts, link ids from create_approval_link; unauthorized → ask the user to reconnect the creatif.space connector; upstream_unavailable → wait a minute and call again; plan_required (402) → a plan limit, or a feature this account's plan does not include (on some plans: posts scheduled at most 7 days ahead, at most 10 queued posts, approval links for one client); tell the user it is not available on their plan, and do not retry; forbidden (403) → this seat or connection may not do this (e.g. a viewer, or a permission the connection was not given): the workspace owner or an editor can, or the user does it in creatif.space; do not retry.
 
 | Input | Type | Required | Description |
@@ -288,7 +290,7 @@ Changes a draft or a post waiting for approval: its caption, time, labels or med
 
 Changes a draft or a post still waiting for approval: its caption, scheduled time, labels, media or (drafts only) the Pinterest board. file_ids REPLACES the post’s media — the media not listed is removed from the post.
 
-When to use: to edit an existing draft instead of drafting a new one. Posts already queued to publish, published or otherwise done cannot be changed from here — the user edits those in creatif.space.
+When to use: to edit an existing draft instead of drafting a new one, or to give a post that was not approved in time a new scheduled_at (it then waits for the same approver again). Posts already queued to publish, published or otherwise done cannot be changed from here — the user edits those in creatif.space.
 
 Example: update_post { "post_id": "01JD…", "caption": "New caption", "add_file_ids": ["01JE…"] }
 
