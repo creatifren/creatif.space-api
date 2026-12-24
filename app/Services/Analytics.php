@@ -97,14 +97,15 @@ class Analytics
     }
 
     /**
-     * Staff and test accounts, by address or domain from config — sent as a
-     * property, not a decision: dashboards filter on it.
+     * Staff, accounts marked by hand (users.internal_at: the owner's own and
+     * the hired testers; support:internal), and addresses or domains from
+     * config. Reports leave them out; the account itself works as any other.
      */
     public static function isInternal(User $user): bool
     {
         // Staff are internal whatever their address (raw read: a model built
         // in memory may not carry the column default).
-        if ((bool) ($user->getAttributes()['is_staff'] ?? false)) {
+        if ((bool) ($user->getAttributes()['is_staff'] ?? false) || ($user->getAttributes()['internal_at'] ?? null) !== null) {
             return true;
         }
 
