@@ -7,14 +7,17 @@ H="${CS_PHP_HOME:-$HOME/.cs-php}"; mkdir -p "$H"; cd "$H"
 CF=https://conda.anaconda.org/conda-forge
 export MAMBA_ROOT_PREFIX="$H/root" MAMBA_SSL_VERIFY="${SSL_CERT_FILE:-<system>}"
 if [[ ! -x bin/micromamba ]]; then
-  F="$(curl -fsSL $CF/linux-64/current_repodata.json | python3 -c 'import json,sys; p=json.load(sys.stdin)["packages"]; print(max((v["timestamp"],k) for k,v in p.items() if v["name"]=="micromamba")[1])')"
-  curl -fsSL "$CF/linux-64/$F" | tar xj bin/micromamba
+  read -r F SUM < <(curl -fsSL $CF/linux-64/current_repodata.json | python3 -c 'import json,sys; p=json.load(sys.stdin)["packages"]; k=max((v["timestamp"],k) for k,v in p.items() if v["name"]=="micromamba")[1]; print(k,p[k]["sha256"])')
+  curl -fsSL "$CF/linux-64/$F" -o mm.tar.bz2; echo "$SUM  mm.tar.bz2" | sha256sum -c --quiet
+  tar xjf mm.tar.bz2 bin/micromamba; rm mm.tar.bz2
 fi
 bin/micromamba create -y -q -p "$H/env" -c conda-forge --override-channels "php=8.5" \
   libgd libpng libjpeg-turbo libwebp freetype zlib pkg-config autoconf c-compiler make
 E="$H/env"; export PATH="$E/bin:$PATH" PKG_CONFIG_PATH="$E/lib/pkgconfig" CONDA_PREFIX="$E"
 V="$(php -r 'echo PHP_VERSION;')"; S="$H/php-src-php-$V"
-[[ -d "$S" ]] || curl -fsSL "https://codeload.github.com/php/php-src/tar.gz/refs/tags/php-$V" | tar xz
+if [[ ! -d "$S" ]]; then # unpacked aside first: a download cut short leaves nothing that looks ready
+  rm -rf tmp; mkdir tmp; curl -fsSL "https://codeload.github.com/php/php-src/tar.gz/refs/tags/php-$V" | tar xz -C tmp; mv tmp/* .; rmdir tmp
+fi
 ext() { # name configure-flags...
   ( set +e; cd "$S/ext/$1" || exit 1; make distclean >/dev/null 2>&1; phpize && ./configure --with-php-config="$E/bin/php-config" "${@:2}" && make -j"$(nproc)" && make install
   ) > "$H/$1.log" 2>&1 || { tail -20 "$H/$1.log"; echo "building $1 failed"; exit 1; }

@@ -4,7 +4,7 @@
 #
 # Everything runs here, not on GitHub Actions (Rizal, 24 Dec 2026). It runs what changed: the MCP server
 # (mcp/), the auto-deploy scripts (ops/autodeploy/), and for the API PHPStan + Pest on PHP 8.5, as in
-# production, and the API + MCP contract smoke. Only a migration needs GitHub: MySQL is not run here, so press
+# production, and the API + MCP contract smoke. Only a migration or hand-written SQL needs GitHub: MySQL is not run here, so press
 # "Run workflow" on ci.yml for the branch once (`gh workflow run ci.yml --ref <branch>`) and wait for it.
 # No PHP 8.4+ on this machine: ./scripts/setup-php.sh first (about a minute, no root needed).
 # Merge only when this says PASS. Migrations: merge commit message needs [migrate-ok] (Rizal's yes),
@@ -26,39 +26,48 @@ base="$(git merge-base HEAD origin/main 2>/dev/null || echo origin/main)"
 changed="$( { git diff --name-only "$base"; git diff --name-only; git ls-files --others --exclude-standard; } | sort -u)"
 echo "changed: $(echo "$changed" | grep -c .) files vs origin/main"
 
-if echo "$changed" | grep -q '^mcp/'; then
-  ( cd mcp && { [[ -d node_modules ]] || npm ci --silent; } )
+need() { echo "$changed" | grep -qE "$1"; }
+node_ready() { [[ -d mcp/node_modules ]] && ! need '^mcp/package-lock\.json$' || ( cd mcp && npm ci --silent ); }
+# What the PHP side reads: everything but docs, markdown, the deploy script and the MCP server's own files.
+# mcp/src and ops/staging stay in: McpRouteAllowlistTest and StagingKitTest read them.
+php_changed="$(echo "$changed" | grep -Ev '^(docs/|ops/autodeploy/|mcp/[^/]*$|mcp/(test|docs|public|contract|scripts|free-tools)/)|\.md$' || true)"
+php_ok=0; php -r 'exit(PHP_VERSION_ID >= 80400 ? 0 : 1);' 2>/dev/null && php_ok=1
+
+if need '^mcp/'; then
+  step mcp-install node_ready
   step mcp-lint bash -c 'cd mcp && npm run -s lint'
   step mcp-typecheck bash -c 'cd mcp && npm run -s typecheck'
   step mcp-test bash -c 'cd mcp && npm test --silent'
 fi
-if echo "$changed" | grep -q '^ops/autodeploy/'; then
+if need '^ops/autodeploy/'; then
   step autodeploy-test bash ops/autodeploy/test/cs-deploy.test.sh
   step autodeploy-syntax bash -n ops/autodeploy/install.sh
 fi
 step public-emails bash scripts/check-public-emails.sh
 
-php_changed="$(echo "$changed" | grep -Ev '^(mcp/|docs/|ops/)|\.md$' || true)"
-if [[ -n "$php_changed" ]]; then
-  if php -r 'exit(PHP_VERSION_ID >= 80400 ? 0 : 1);' 2>/dev/null; then
+if [[ -n "$php_changed" ]] || need '^mcp/'; then
+  if [[ $php_ok -eq 1 ]]; then
     export COMPOSER_ALLOW_SUPERUSER=1
     step php-install php "$(command -v composer)" install --no-interaction --prefer-dist --no-progress
     [[ -f .env ]] || { cp .env.example .env; php artisan key:generate -q; }
-    step phpstan vendor/bin/phpstan analyse --no-progress --memory-limit=2G
-    step pest php -d memory_limit=2G vendor/bin/pest
+    if [[ -n "$php_changed" ]]; then
+      step phpstan vendor/bin/phpstan analyse --no-progress --memory-limit=2G
+      step pest php -d memory_limit=2G vendor/bin/pest
+    fi
+    need '^mcp/' || step mcp-install node_ready
+    step mcp-build bash -c 'cd mcp && npm run -s build'
+    step mcp-contract scripts/mcp-contract-smoke.sh
   else
     echo "FAIL php: no PHP 8.4+ here. Run ./scripts/setup-php.sh, then this again."; fails=$((fails + 1))
   fi
 fi
-if echo "$changed" | grep -qE '^(mcp/|app/|routes/|config/|database/|bootstrap/)' && [[ -d vendor ]]; then
-  ( cd mcp && { [[ -d node_modules ]] || npm ci --silent; } )
-  step mcp-build bash -c 'cd mcp && npm run -s build'
-  step mcp-contract scripts/mcp-contract-smoke.sh
-fi
-if echo "$changed" | grep -q '^database/migrations/'; then
-  echo "NOTE migration: run ci.yml by hand on this branch once (MySQL). Needs Rizal's yes; merge commit message must contain [migrate-ok]."
-fi
+mysql=""
+if need '^database/migrations/'; then
+  mysql="a migration"; echo "NOTE migration: needs Rizal's yes; the merge commit message must contain [migrate-ok]."
+elif git diff "$base" -- app routes | grep -qE '^\+.*(Raw\(|DB::(raw|statement|select)\()'; then mysql="hand-written SQL"; fi
 
 echo "----"
-if [[ $fails -eq 0 ]]; then echo "CHECK PASS ($(( $(date +%s) - t0 ))s)"; exit 0
+if [[ $fails -eq 0 && -n "$mysql" ]]; then
+  echo "CHECK PASS here ($(( $(date +%s) - t0 ))s), but there is $mysql and MySQL does not run here. Not ready to merge until ci.yml, run once by hand on this branch, is green."; exit 0
+elif [[ $fails -eq 0 ]]; then echo "CHECK PASS ($(( $(date +%s) - t0 ))s)"; exit 0
 else echo "CHECK FAIL: $fails step(s) — do not merge"; exit 1; fi
