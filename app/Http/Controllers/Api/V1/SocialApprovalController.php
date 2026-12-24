@@ -167,7 +167,15 @@ class SocialApprovalController extends Controller
             'expires_at' => $hours ? now()->addHours($hours) : null,
         ]);
         $link->posts()->attach($posts->pluck('id'));
-        if (! SendConfirmation::viaToken($request)) {
+        if (SendConfirmation::viaToken($request)) {
+            // Held for the client who approves first, as a send is (SharePlan::mayAnswer).
+            foreach ($posts as $post) {
+                $client = SharePlan::askingLabel($post);
+                if ($client !== null) {
+                    $post->update(['raw_payload' => SharePlan::waitsFor($client)]);
+                }
+            }
+        } else {
             SharePlan::releaseFromClient($posts->pluck('id'));
         }
         SocialPost::query()->whereIn('id', $posts->pluck('id'))
@@ -488,6 +496,9 @@ class SocialApprovalController extends Controller
 
             if ($add->isNotEmpty()) {
                 $link->posts()->syncWithoutDetaching($add);
+                if (! SendConfirmation::viaToken($request)) {
+                    SharePlan::releaseFromClient($add);
+                }
                 // Only a post nobody has been asked about yet starts waiting
                 // for the client; an answer already given stands.
                 SocialPost::query()->whereIn('id', $add)

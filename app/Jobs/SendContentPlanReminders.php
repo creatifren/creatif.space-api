@@ -6,8 +6,10 @@ use App\Enums\SocialPostApproval;
 use App\Enums\SocialPostStatus;
 use App\Enums\UserStatus;
 use App\Models\SocialApprovalLink;
+use App\Models\SocialPost;
 use App\Notifications\ContentPlanReminder;
 use App\Support\PlanScope;
+use App\Support\SharePlan;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -73,7 +75,8 @@ class SendContentPlanReminders implements ShouldQueue
             ->whereNotNull('scheduled_at')
             ->where('scheduled_at', '>', $now)
             ->orderBy('scheduled_at')
-            ->get(['social_posts.id', 'social_posts.scheduled_at']);
+            ->get(['social_posts.id', 'social_posts.scheduled_at', 'social_posts.raw_payload'])
+            ->filter(fn (SocialPost $p) => SharePlan::mayAnswer($link, $p))->values();
 
         $first = $waiting->first()?->scheduled_at;
         if ($first === null || CarbonImmutable::parse($first)->gt($now->addHours(self::LEAD_HOURS))) {

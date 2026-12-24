@@ -289,6 +289,40 @@ it('ways around it: a held post is answered by its own client only, on any link'
     expect($post->fresh()->approval->value)->toBe('approved');
 })->with(['single', 'batch']);
 
+it('ways around it: a post sent to the client on a link is held for them too', function () {
+    [$owner, $key] = caOwner($this);
+    $post = caDraft($owner, caAccount($owner), ['scheduled_at' => now()->addDays(5)]);
+    $open = caAccount($owner, null, ['name' => 'No approver']);
+    $post->targets()->create(['social_account_id' => $open->id, 'status' => 'pending']);
+    $link = fn (array $body) => bearer($this, $key)->postJson('/api/v1/social-approval-links', $body)->assertCreated()->json('data.id');
+    $link(['post_ids' => [$post->ulid], 'approver_email' => 'dina@kopi.test']);
+    $plan = SocialApprovalLink::query()->where('ulid', $link([
+        'date_from' => '2026-11-20', 'date_to' => '2026-12-10', 'approver_email' => 'me+2@studio.test', 'channel_ids' => [$open->ulid],
+    ]))->sole();
+
+    $second = User::query()->findOrFail(User::factory()->create(['email' => 'me+2@studio.test'])->id);
+    app('auth')->forgetGuards();
+    $this->flushHeaders()->actingAs($second, 'web')->postJson("/api/v1/a/{$plan->token}/posts/{$post->ulid}/decision", ['decision' => 'approve'])
+        ->assertStatus(422)->assertJsonPath('reason', 'other_approver');
+    expect($post->fresh()->approval->value)->toBe('client');
+    Http::assertNothingSent();
+});
+
+it('only the client it waits for gets the email', function () {
+    [$owner, $key] = caOwner($this);
+    $post = caDraft($owner, caAccount($owner));
+    $eves = caAccount($owner, 'eve@teh.test', ['name' => 'Teh Pagi', 'approver_name' => 'Eve']);
+    $post->targets()->create(['social_account_id' => $eves->id, 'status' => 'pending']);
+    SharePlan::linkFor(ClientLabel::query()->where('name', 'Teh Pagi')->sole());
+    $at = caAt();
+    caSend($this, $key, $post, ['scheduled_at' => $at, 'confirm_token' => caPreview($this, $key, $post, $at)->json('data.confirm_token')])->assertOk();
+
+    $this->travel(20)->minutes();
+    (new SendSharePlanMails)->handle();
+    Notification::assertSentOnDemandTimes(SharePlanInvite::class, 1);
+    Notification::assertSentOnDemand(SharePlanInvite::class, fn ($n, $c, $notifiable) => $notifiable->routes['mail'] === 'dina@kopi.test');
+});
+
 it('the owner can still send a held post to somebody else by hand, in the app', function () {
     [$owner, $key] = caOwner($this);
     $post = caDraft($owner, caAccount($owner));
