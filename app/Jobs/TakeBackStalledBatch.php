@@ -47,7 +47,7 @@ class TakeBackStalledBatch implements ShouldQueue
     /** A post saved as sent this soon after the request took it up was sent by the request, not by hand later. */
     private const OWN_SEND_SECONDS = 120;
 
-    /** Under the queue's retry_after (90 s): the rest waits for the next run. */
+    /** Well under $timeout: the rest waits for the next run. */
     private const RUN_SECONDS = 40;
 
     public int $tries = 30;

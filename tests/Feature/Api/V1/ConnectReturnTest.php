@@ -272,3 +272,18 @@ describe('already_connected_elsewhere carries what "Move it here" needs', functi
             ->not->toHaveKey('account_id');
     });
 });
+
+it('says no account came back when only other networks are connected', function () {
+    $user = User::factory()->create();
+    Http::fake(['api.outstand.test/v1/social-accounts*' => Http::response(['success' => true, 'data' => [[
+        'id' => 'ig1', 'network' => 'instagram', 'username' => 'studio', 'tenant_id' => $user->ulid, 'isActive' => 1,
+    ]], 'count' => 1, 'total' => 1])]);
+
+    // Facebook without a Page: nothing new, though Instagram is still there.
+    $q = connectReturn($this->get(returnUrl(OutstandService::seal($user->ulid, 'facebook'))));
+    expect($q)->toMatchArray(['connect' => 'failed', 'network' => 'facebook', 'reason' => 'no_account'])
+        ->and($user->socialAccounts()->where('provider_account_id', 'ig1')->exists())->toBeTrue();
+
+    $q = connectReturn($this->get(returnUrl(OutstandService::seal($user->ulid, 'instagram'))));
+    expect($q)->toMatchArray(['connect' => 'success', 'network' => 'instagram']);
+});

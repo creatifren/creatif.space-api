@@ -1,11 +1,13 @@
 <?php
 
+use App\Jobs\ApplyMediaRetention;
 use App\Jobs\SyncInbox;
 use App\Models\Plan;
 use App\Models\SocialAccount;
 use App\Models\SocialComment;
 use App\Models\SocialConversation;
 use App\Models\User;
+use App\Support\InboxStore;
 use App\Support\SocialProviders;
 use App\Support\Workspace;
 use Illuminate\Support\Facades\Cache;
@@ -283,4 +285,33 @@ it('files a comment for a reconnected account on the live row, not the one left 
     ])->assertOk();
 
     expect(SocialComment::sole())->social_account_id->toBe($live->id)->user_id->toBe($live->user_id);
+});
+
+it('files one thread when two deliveries make it at the same moment', function () {
+    $account = e2eAccount();
+    $raced = false;
+    // The other worker's insert lands between our read and our save.
+    SocialConversation::creating(function (SocialConversation $c) use (&$raced, $account): void {
+        if ($raced) {
+            return;
+        }
+        $raced = true;
+        InboxStore::upsertConversation($account, ['id' => $c->provider_conversation_id, 'last_message' => 'first']);
+    });
+
+    $kept = InboxStore::upsertConversation($account, ['id' => 'race1', 'last_message' => 'second']);
+
+    expect($raced)->toBeTrue()
+        ->and(SocialConversation::query()->where('provider_conversation_id', 'race1')->count())->toBe(1)
+        ->and($kept->last_message_preview)->toBe('second');
+});
+
+it('keeps the queue from starting a job twice while it still runs', function () {
+    $longest = collect(glob(app_path('Jobs/*.php')))
+        ->map(fn (string $f) => 'App\\Jobs\\'.basename($f, '.php'))
+        ->reject(fn (string $c) => $c === ApplyMediaRetention::class) // daily, safe to run twice
+        ->map(fn (string $c) => (int) ((new ReflectionClass($c))->getDefaultProperties()['timeout'] ?? 60))
+        ->max();
+
+    expect(config('queue.connections.database.retry_after'))->toBeGreaterThan($longest);
 });
