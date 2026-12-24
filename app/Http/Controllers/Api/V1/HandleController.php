@@ -148,6 +148,7 @@ class HandleController extends Controller
 
                 $ownGrace = $existing !== null
                     && ! $existing->is_reserved
+                    && ! in_array($name, Handle::ROUTES, true)
                     && $existing->user_id === null
                     && $existing->previous_user_id === $user->id;
 

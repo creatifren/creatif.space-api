@@ -172,6 +172,17 @@ describe('change', function () {
         expect($user->fresh()->handle->name)->toBe('first');
     });
 
+    it('refuses the name of a page, also to who had it before', function () {
+        $user = User::factory()->create();
+        Handle::factory()->for($user)->create(['name' => 'second', 'updated_at' => now()->subDays(8)]);
+        Handle::factory()->released(now()->subDays(8))->create(['name' => 'social', 'previous_user_id' => $user->id]);
+
+        foreach (['social', 'compose'] as $name) {
+            $this->actingAs($user)->patchJson('/api/v1/me/handle', ['name' => $name])->assertUnprocessable();
+        }
+        expect($user->fresh()->handle->name)->toBe('second');
+    });
+
     it('rejects taken names, the same name, and users without a handle', function () {
         $user = User::factory()->create();
         Handle::factory()->for($user)->create(['name' => 'first', 'updated_at' => now()->subDays(8)]);
