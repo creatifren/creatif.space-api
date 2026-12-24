@@ -1,6 +1,8 @@
 <?php
 
+use App\Enums\ActivityAction;
 use App\Jobs\ExpireUnapprovedPosts;
+use App\Models\Activity;
 use App\Models\ClientLabel;
 use App\Models\Handle;
 use App\Models\SocialAccount;
@@ -229,6 +231,11 @@ describe('not approved in time', function () {
         expect($post->refresh()->approval->value)->toBe($approval === 'revision' ? 'client' : $approval)
             ->and($post->fail_reason)->toBeNull()
             ->and($post->failure_notified_at)->toBeNull();
+
+        if ($approval !== 'awaiting') {
+            expect($post->versions()->where('kind', 'resent')->count())->toBe(1);
+        }
+        expect(Activity::query()->where('action', ActivityAction::PostReschedule->value)->where('subject_id', $post->ulid)->count())->toBe(1);
 
         // It waits until its new time, and a second miss is told again.
         (new ExpireUnapprovedPosts)->handle();

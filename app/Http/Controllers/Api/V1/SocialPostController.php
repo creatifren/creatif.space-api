@@ -28,6 +28,7 @@ use App\Support\Media\PostMediaVariants;
 use App\Support\PlanQuota;
 use App\Support\PostDelivery;
 use App\Support\PostSpaces;
+use App\Support\PostVersions;
 use App\Support\ProductEvents;
 use App\Support\PublishPreflight;
 use App\Support\ScheduleHorizon;
@@ -705,28 +706,58 @@ class SocialPostController extends Controller
             );
         }
 
+        // Back on the approver's page, once: a second request that read the
+        // old row changes nothing. The move is on record in the same commit,
+        // because the new deadline counts from it; a second miss is told again.
+        if ($revive && $scheduledAt !== null) {
+            $back = DB::transaction(function () use ($request, $socialPost, $scheduledAt): bool {
+                $changed = SocialPost::query()->whereKey($socialPost->id)
+                    ->where('status', SocialPostStatus::Failed->value)
+                    ->where('fail_reason', ExpireUnapprovedPosts::REASON)
+                    ->whereNull('provider_post_id')
+                    ->update([
+                        'status' => SocialPostStatus::Scheduled->value,
+                        'fail_reason' => null,
+                        'failure_notified_at' => null,
+                        'scheduled_at' => UtcDateTime::bind($scheduledAt),
+                    ]);
+                if ($changed !== 1) {
+                    return false;
+                }
+                Activity::log(
+                    $request->user(),
+                    ActivityAction::PostReschedule,
+                    'Picked a new time, '.$scheduledAt->format('D j M, H:i').', for a post not approved in time',
+                    'social_post',
+                    $socialPost->ulid,
+                    ['from' => $socialPost->scheduled_at?->toIso8601String(), 'to' => $scheduledAt->toIso8601String()],
+                );
+
+                return true;
+            });
+            $socialPost->refresh();
+            if (! $back) {
+                return new SocialPostResource($socialPost->load('targets.account'));
+            }
+            $socialPost->media = $media;
+        }
+
         $from = $socialPost->scheduled_at;
         $socialPost->update(['caption' => $caption, 'scheduled_at' => $scheduledAt]
             + (array_key_exists('labels', $validated) ? ['labels' => $validated['labels']] : []));
-        if ($revive) {
-            // Back on the approver's page; a second miss is told again.
-            $socialPost->forceFill([
-                'status' => SocialPostStatus::Scheduled,
-                'fail_reason' => null,
-                'failure_notified_at' => null,
-            ])->save();
-        }
 
         // Changes were asked for and the owner made them: the client is
         // asked again, on the same link, and the thread says why.
-        if ($wasRevision && $edited) {
+        if ($wasRevision && ($edited || $revive)) {
             $this->askClientAgain($request->user(), $socialPost);
+        } elseif ($revive && $socialPost->approval === SocialPostApproval::Client) {
+            // A new version: the next email to the client counts it as new.
+            PostVersions::record($socialPost, 'resent', $request->user()->id);
         }
 
         // The move's record: who moved which post, from when to when. A
         // caption-only edit is not a move and leaves no line.
-        // One put back after its deadline always does: its new deadline counts from here.
-        if ($scheduledAt !== null && ($revive || $from === null || ! $from->equalTo($scheduledAt))) {
+        if ($scheduledAt !== null && ($from === null || ! $from->equalTo($scheduledAt))) {
             Activity::log(
                 $request->user(),
                 ActivityAction::PostReschedule,
