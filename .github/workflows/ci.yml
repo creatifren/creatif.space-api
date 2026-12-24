@@ -1,7 +1,7 @@
 name: CI
 
 # By hand only (Rizal, 24 Dec 2026: test locally, spare GitHub Actions). The gate is ./scripts/check.sh,
-# run before a push: the same steps as here, on PHP 8.5 (scripts/setup-php.sh). "Run workflow" runs everything.
+# run before a push: the same steps as here, on PHP 8.5 and MySQL 8.0 (scripts/setup-php.sh mysql). "Run workflow" runs everything.
 on:
   workflow_dispatch:
 
