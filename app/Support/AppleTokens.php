@@ -25,11 +25,14 @@ final class AppleTokens
     /** Trade the app's authorization code (valid five minutes) for the refresh token. */
     public static function remember(User $user, mixed $code): void
     {
-        $client = self::client();
-        if ($client === null || ! is_string($code) || $code === '' || strlen($code) > 1024) {
+        if (! is_string($code) || $code === '' || strlen($code) > 1024) {
             return;
         }
         try {
+            $client = self::client();
+            if ($client === null) {
+                return;
+            }
             $res = Http::asForm()->timeout(5)->post(self::HOST.'/auth/token', [
                 ...$client, 'code' => $code, 'grant_type' => 'authorization_code',
             ]);
@@ -39,7 +42,8 @@ final class AppleTokens
 
                 return;
             }
-            $user->forceFill(['apple_refresh_token' => $token])->save();
+            // On its own row, not on $user: a failure here must not ride along on the sign-in's save.
+            User::query()->findOrFail($user->id)->forceFill(['apple_refresh_token' => $token])->saveQuietly();
         } catch (Throwable $e) {
             Log::warning('auth.apple_code_failed', ['error' => class_basename($e)]);
         }

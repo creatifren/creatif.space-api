@@ -10,6 +10,8 @@ use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Storage;
 
 /*
  * POST /auth/apple/native — Sign in with Apple in the iPhone app. Tokens are
@@ -131,6 +133,8 @@ function anSigninKey(): void
 }
 
 it('keeps the refresh token encrypted, and ends the sign-in when the account is purged', function () {
+    Notification::fake();
+    Storage::fake('s3');
     anSigninKey();
     Http::fake([
         'appleid.apple.com/auth/token' => Http::response(['refresh_token' => 'r.apple.1']),
@@ -151,6 +155,8 @@ it('keeps the refresh token encrypted, and ends the sign-in when the account is 
 });
 
 it('signs in and purges all the same without a key, or when Apple refuses', function () {
+    Notification::fake();
+    Storage::fake('s3');
     anPost(anToken(), ['authorization_code' => 'c.one.time'])->assertOk();
     expect(User::query()->sole()->apple_refresh_token)->toBeNull();
     Http::assertNotSent(fn (HttpRequest $r) => str_contains($r->url(), '/auth/token'));
