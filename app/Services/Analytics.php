@@ -97,18 +97,29 @@ class Analytics
     }
 
     /**
-     * Staff and test accounts, by address or domain from config — sent as a
-     * property, not a decision: dashboards filter on it.
+     * Staff, accounts marked by hand (users.internal_at: the owner's own and
+     * the hired testers; support:internal), and addresses or domains from
+     * config. Reports leave them out; the account itself works as any other.
      */
     public static function isInternal(User $user): bool
     {
         // Staff are internal whatever their address (raw read: a model built
         // in memory may not carry the column default).
-        if ((bool) ($user->getAttributes()['is_staff'] ?? false)) {
+        if ((bool) ($user->getAttributes()['is_staff'] ?? false) || ($user->getAttributes()['internal_at'] ?? null) !== null) {
             return true;
         }
 
         return self::isInternalEmail((string) ($user->getAttributes()['email'] ?? ''));
+    }
+
+    /**
+     * Internal, and also kept off the weekly digest and the connect nudge. An
+     * account only marked for reports (internal_at) still gets its emails.
+     */
+    public static function skipsLifecycleEmail(User $user): bool
+    {
+        return (bool) ($user->getAttributes()['is_staff'] ?? false)
+            || self::isInternalEmail((string) ($user->getAttributes()['email'] ?? ''));
     }
 
     /** Our own inbox, always, plus ANALYTICS_INTERNAL_EMAILS and _DOMAINS. */

@@ -57,7 +57,7 @@ class SendWeeklyDigests implements ShouldQueue
 
         $monday = $local->toDateString();
         if (($user->getAttributes()['weekly_digest_sent_on'] ?? null) === $monday
-            || Analytics::isInternal($user)
+            || Analytics::skipsLifecycleEmail($user)
             || ! $user->wants(NotificationType::WeeklyDigest, 'email')) {
             return;
         }

@@ -34,6 +34,8 @@ use Spatie\Permission\Traits\HasRoles;
  * @property string $theme
  * @property UserStatus $status
  * @property bool $is_staff
+ * @property \Illuminate\Support\Carbon|null $internal_at
+ * @property string|null $internal_note
  * @property bool $is_directory_reviewer
  * @property CarbonImmutable|null $email_verified_at
  * @property CarbonImmutable|null $onboarded_at
@@ -120,6 +122,7 @@ class User extends Authenticatable implements FilamentUser
             'suspended_at' => 'datetime',
             'deletion_requested_at' => 'datetime',
             'is_staff' => 'boolean',
+            'internal_at' => 'datetime',
             'is_directory_reviewer' => 'boolean',
             'insight_monthly_email' => 'boolean',
             'client_reports_enabled' => 'boolean',
