@@ -8,6 +8,7 @@ use App\Exceptions\GoogleLoginRefused;
 use App\Exceptions\InvalidAppleIdToken;
 use App\Http\Controllers\Controller;
 use App\Support\AppleIdToken;
+use App\Support\AppleTokens;
 use App\Support\SafePath;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -21,7 +22,7 @@ use RuntimeException;
  * ID token, exactly like the Android app's Google sign-in
  * (GoogleAuthController::native), and gets the same answers:
  *
- *     POST /auth/apple/native  {"id_token", "name"?, "next"?}
+ *     POST /auth/apple/native  {"id_token", "name"?, "next"?, "authorization_code"?}
  *   200 {"redirect"} · 422 invalid_token · 403 suspended | apple_not_linked
  *   429 throttled · 503 apple_unavailable
  *
@@ -69,6 +70,8 @@ class AppleAuthController extends Controller
                 'reason' => $e->reason,
             ], 403);
         }
+
+        AppleTokens::remember($user, $request->input('authorization_code'));
 
         Auth::login($user, remember: true);
         $request->session()->regenerate();
