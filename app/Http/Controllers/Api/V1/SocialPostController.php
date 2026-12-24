@@ -710,7 +710,8 @@ class SocialPostController extends Controller
         // old row changes nothing. The move is on record in the same commit,
         // because the new deadline counts from it; a second miss is told again.
         if ($revive && $scheduledAt !== null) {
-            $back = DB::transaction(function () use ($request, $socialPost, $scheduledAt): bool {
+            $firstComment = $socialPost->first_comment;
+            $back = DB::transaction(function () use ($request, $socialPost, $scheduledAt, $caption, $media, $firstComment): bool {
                 $changed = SocialPost::query()->whereKey($socialPost->id)
                     ->where('status', SocialPostStatus::Failed->value)
                     ->where('fail_reason', ExpireUnapprovedPosts::REASON)
@@ -724,22 +725,26 @@ class SocialPostController extends Controller
                 if ($changed !== 1) {
                     return false;
                 }
+                $from = $socialPost->scheduled_at;
+                // The edits of this same request land with it: the approver never sees the old words.
+                $socialPost->refresh();
+                $socialPost->update(['caption' => $caption, 'media' => $media, 'first_comment' => $firstComment]);
                 Activity::log(
                     $request->user(),
                     ActivityAction::PostReschedule,
                     'Picked a new time, '.$scheduledAt->format('D j M, H:i').', for a post not approved in time',
                     'social_post',
                     $socialPost->ulid,
-                    ['from' => $socialPost->scheduled_at?->toIso8601String(), 'to' => $scheduledAt->toIso8601String()],
+                    ['from' => $from?->toIso8601String(), 'to' => $scheduledAt->toIso8601String()],
                 );
 
                 return true;
             });
-            $socialPost->refresh();
             if (! $back) {
+                $socialPost->refresh();
+
                 return new SocialPostResource($socialPost->load('targets.account'));
             }
-            $socialPost->media = $media;
         }
 
         $from = $socialPost->scheduled_at;

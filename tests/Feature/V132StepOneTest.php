@@ -246,6 +246,21 @@ describe('not approved in time', function () {
             ->and($post->failure_notified_at)->not->toBeNull();
     })->with(['client', 'awaiting', 'revision']);
 
+    it('takes the edits sent along with the new time', function () {
+        [$owner, $label, $account] = v132Owner();
+        SharePlan::linkFor($label);
+        $post = v132Post($owner, $account, ['caption' => 'Old words', 'first_comment' => '#old', 'scheduled_at' => now()->subMinute()]);
+        (new ExpireUnapprovedPosts)->handle();
+
+        $this->actingAs($owner)->patchJson("/api/v1/social-posts/{$post->ulid}", [
+            'scheduled_at' => now()->addHours(3)->toIso8601String(), 'caption' => 'New words', 'first_comment' => '#new',
+        ])->assertOk();
+
+        expect($post->refresh()->status->value)->toBe('scheduled')
+            ->and($post->caption)->toBe('New words')
+            ->and($post->first_comment)->toBe('#new');
+    });
+
     it('keeps the time when it was stopped a day early', function () {
         [$owner, $label, $account] = v132Owner();
         SharePlan::linkFor($label);
