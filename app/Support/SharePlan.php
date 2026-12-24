@@ -2,9 +2,11 @@
 
 namespace App\Support;
 
+use App\Enums\SocialPostApproval;
 use App\Models\ClientLabel;
 use App\Models\SocialAccount;
 use App\Models\SocialApprovalLink;
+use App\Models\SocialPost;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -43,9 +45,7 @@ final class SharePlan
             $owner = User::query()->findOrFail($target->user_id);
             $slug = self::ensureSlug($target);
             $isLabel = $target instanceof ClientLabel;
-            /* Post settings › "Ask for approval on new shared plans": a plan's first link starts as the owner chose.
-               After that the plan's own switch decides, so a link made again keeps it. */
-            if (($owner->social_settings['approval_default'] ?? true) === false && ! self::everShared($target)) {
+            if (self::startsViewOnly($target)) {
                 $target->forceFill(['share_ask' => false])->save();
             }
 
@@ -79,6 +79,35 @@ final class SharePlan
             // Few per user: filtered here (JSON contains differs per database).
             : $query->where('kind', SocialApprovalLink::KIND_ACCOUNT)->latest('id')->get()
                 ->first(fn (SocialApprovalLink $l) => in_array($target->id, array_map('intval', (array) $l->scope_account_ids), true));
+    }
+
+    /**
+     * Post settings › "Ask for approval on new shared plans" is off and this
+     * plan was never shared: its first link starts view only. After that the
+     * plan's own switch decides, so a link made again keeps it. Never while a
+     * post on it already waits for the client: nobody could approve it then.
+     */
+    public static function startsViewOnly(ClientLabel|SocialAccount $target): bool
+    {
+        $settings = User::query()->find($target->user_id, ['id', 'social_settings'])?->social_settings;
+        if (($settings['approval_default'] ?? true) !== false || self::everShared($target)) {
+            return false;
+        }
+        $accountIds = $target instanceof ClientLabel
+            ? DB::table('client_label_social_account')->where('client_label_id', $target->id)->pluck('social_account_id')->all()
+            : [$target->id];
+
+        return ! SocialPost::query()
+            ->where('user_id', $target->user_id)
+            ->whereIn('approval', [SocialPostApproval::Awaiting->value, SocialPostApproval::Client->value, SocialPostApproval::Revision->value])
+            ->whereHas('targets', fn ($q) => $q->whereIn('social_account_id', $accountIds))
+            ->exists();
+    }
+
+    /** What the label's Ask for approval switch is, or will start on. */
+    public static function labelAsks(ClientLabel $label): bool
+    {
+        return (bool) ($label->getAttributes()['share_ask'] ?? true) && ! self::startsViewOnly($label);
     }
 
     private static function everShared(ClientLabel|SocialAccount $target): bool

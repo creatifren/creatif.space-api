@@ -9,7 +9,8 @@ use App\Models\User;
  */
 
 it('keeps every setting after a reload', function (string $url, array $values) {
-    $user = User::factory()->create();
+    // fresh(): with the database's own defaults, as a signed-in user has them.
+    $user = User::factory()->create()->fresh();
 
     foreach ($values as $key => $value) {
         $before = $this->actingAs($user)->getJson($url)->assertOk()->json("data.{$key}");
