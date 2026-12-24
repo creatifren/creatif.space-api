@@ -432,3 +432,86 @@ it('leaves a post that went out or was moved while the batch ran, and says so', 
         ->and($posts[0]->fresh()->status->value)->toBe('published')
         ->and($posts[1]->fresh()->status->value)->toBe('scheduled');
 });
+
+/* approval: client (Space › Schedule many, 24 Dec 2026): a post whose client approves first is held, as in Compose. */
+
+it('holds the posts whose client approves first: nothing sent or charged for them, the others go out', function () {
+    sbRelay();
+    $user = sbUser();
+    [$out, $held] = [sbDraft($user), sbDraft($user, 'linkedin')];
+    $at = now()->addDays(3)->startOfMinute();
+
+    $this->actingAs($user)->postJson('/api/v1/social-posts/send-batch', ['posts' => [
+        ['post_id' => $held->ulid, 'scheduled_at' => $at->toIso8601String(), 'approval' => 'client'],
+        ['post_id' => $out->ulid, 'scheduled_at' => $at->toIso8601String()],
+    ]])->assertOk()->assertJsonCount(2, 'data.scheduled');
+
+    expect($out->fresh()->provider_post_id)->not->toBeNull()
+        ->and($out->fresh()->approval)->toBeNull();
+    $held->refresh();
+    expect($held->status->value)->toBe('scheduled')
+        ->and($held->approval?->value)->toBe('client')
+        ->and($held->provider_post_id)->toBeNull()
+        ->and($held->scheduled_at?->getTimestamp())->toBe($at->getTimestamp())
+        ->and($held->held())->toBeTrue();
+    expect(count(Http::recorded(fn (HttpRequest $r) => $r->method() === 'POST')))->toBe(1);
+});
+
+it('only client posts: no relay call, no Credits needed, no preview token from a connected app', function () {
+    sbRelay();
+    Queue::fake();
+    $user = sbUser(credits: 0);
+    $post = sbDraft($user);
+
+    sbSend($this, $user, [['post_id' => $post->ulid, 'scheduled_at' => now()->addDays(2)->toIso8601String(), 'approval' => 'client']])->assertOk();
+
+    expect($post->fresh()->approval?->value)->toBe('client');
+    Http::assertNothingSent();
+    Queue::assertNotPushed(TakeBackStalledBatch::class);
+});
+
+it('a refused send leaves the client posts drafts too', function () {
+    sbRelay(failOn: 1);
+    $user = sbUser();
+    [$held, $out] = [sbDraft($user), sbDraft($user)];
+
+    $this->actingAs($user)->postJson('/api/v1/social-posts/send-batch', ['posts' => [
+        ['post_id' => $held->ulid, 'scheduled_at' => now()->addDay()->toIso8601String(), 'approval' => 'client'],
+        ['post_id' => $out->ulid, 'scheduled_at' => now()->addDay()->toIso8601String()],
+    ]])->assertStatus(409)->assertJsonPath('code', 'batch_failed');
+
+    foreach ([$held, $out] as $p) {
+        expect($p->fresh()->status->value)->toBe('draft')->and($p->fresh()->approval)->toBeNull()->and($p->fresh()->scheduled_at)->toBeNull();
+    }
+});
+
+it('refuses an empty post for a client, and any approval but the client\'s', function () {
+    sbRelay();
+    $user = sbUser();
+    $empty = sbDraft($user);
+    $empty->update(['caption' => '', 'media' => null]);
+    $item = ['post_id' => $empty->ulid, 'scheduled_at' => now()->addDay()->toIso8601String()];
+
+    $this->actingAs($user)->postJson('/api/v1/social-posts/send-batch', ['posts' => [[...$item, 'approval' => 'client']]])
+        ->assertStatus(409)->assertJsonPath('refused.0.code', 'empty');
+    $this->actingAs($user)->postJson('/api/v1/social-posts/send-batch', ['posts' => [[...$item, 'approval' => 'awaiting']]])->assertStatus(422);
+    expect($empty->fresh()->status->value)->toBe('draft');
+});
+
+it('says so when a client post could not be held after the others went out', function () {
+    sbRelay();
+    $user = sbUser();
+    [$held, $out] = [sbDraft($user), sbDraft($user)];
+    SocialPost::updating(function (SocialPost $p) use ($held) {
+        if ($p->id === $held->id) {
+            throw new RuntimeException('database gone');
+        }
+    });
+
+    $this->actingAs($user)->postJson('/api/v1/social-posts/send-batch', ['posts' => [
+        ['post_id' => $held->ulid, 'scheduled_at' => now()->addDay()->toIso8601String(), 'approval' => 'client'],
+        ['post_id' => $out->ulid, 'scheduled_at' => now()->addDay()->toIso8601String()],
+    ]])->assertStatus(409)->assertJsonPath('code', 'hold_failed')->assertJsonPath('scheduled', [$out->ulid]);
+
+    expect($held->fresh()->status->value)->toBe('draft')->and($out->fresh()->status->value)->toBe('scheduled');
+});
