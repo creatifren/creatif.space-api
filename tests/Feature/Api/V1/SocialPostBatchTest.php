@@ -497,3 +497,21 @@ it('refuses an empty post for a client, and any approval but the client\'s', fun
     $this->actingAs($user)->postJson('/api/v1/social-posts/send-batch', ['posts' => [[...$item, 'approval' => 'awaiting']]])->assertStatus(422);
     expect($empty->fresh()->status->value)->toBe('draft');
 });
+
+it('says so when a client post could not be held after the others went out', function () {
+    sbRelay();
+    $user = sbUser();
+    [$held, $out] = [sbDraft($user), sbDraft($user)];
+    SocialPost::updating(function (SocialPost $p) use ($held) {
+        if ($p->id === $held->id) {
+            throw new RuntimeException('database gone');
+        }
+    });
+
+    $this->actingAs($user)->postJson('/api/v1/social-posts/send-batch', ['posts' => [
+        ['post_id' => $held->ulid, 'scheduled_at' => now()->addDay()->toIso8601String(), 'approval' => 'client'],
+        ['post_id' => $out->ulid, 'scheduled_at' => now()->addDay()->toIso8601String()],
+    ]])->assertStatus(409)->assertJsonPath('code', 'hold_failed')->assertJsonPath('scheduled', [$out->ulid]);
+
+    expect($held->fresh()->status->value)->toBe('draft')->and($out->fresh()->status->value)->toBe('scheduled');
+});

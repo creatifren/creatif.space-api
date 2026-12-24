@@ -220,27 +220,45 @@ class SocialPostBatchController extends Controller
             ]);
         }
 
-        // 3. The rest waits for its client: all of them, or none.
-        DB::transaction(function () use ($held, $posts, &$sent): void {
-            foreach ($held as $item) {
-                // Read again: sending the others can take minutes, and the owner may have sent or deleted this one.
-                $post = SocialPost::query()->whereKey($posts[$item['post_id']]->id)
-                    ->where('status', SocialPostStatus::Draft->value)->whereNull('approval')->lockForUpdate()->first();
-                if ($post === null) {
-                    continue;
+        // 3. The rest waits for its client: all of them, or none. The others are with the relay by now and stay.
+        $gone = [];
+        $waiting = [];
+        try {
+            DB::transaction(function () use ($held, $posts, &$waiting, &$gone): void {
+                $waiting = $gone = [];
+                foreach ($held as $item) {
+                    // Read again: sending the others can take minutes, and the owner may have sent or deleted this one.
+                    $post = SocialPost::query()->whereKey($posts[$item['post_id']]->id)
+                        ->where('status', SocialPostStatus::Draft->value)->whereNull('approval')->lockForUpdate()->first();
+                    if ($post === null) {
+                        $gone[] = $item['post_id'];
+
+                        continue;
+                    }
+                    $post->update([
+                        'scheduled_at' => Carbon::parse($item['scheduled_at'])->setTimezone((string) config('app.timezone')),
+                        'approval' => SocialPostApproval::Client,
+                        'status' => SocialPostStatus::Scheduled,
+                        'client_platform' => ProductEvents::platform() ?? $post->client_platform,
+                    ]);
+                    $waiting[] = $post;
                 }
-                $post->update([
-                    'scheduled_at' => Carbon::parse($item['scheduled_at'])->setTimezone((string) config('app.timezone')),
-                    'approval' => SocialPostApproval::Client,
-                    'status' => SocialPostStatus::Scheduled,
-                    'client_platform' => ProductEvents::platform() ?? $post->client_platform,
+            });
+        } catch (Throwable $e) {
+            Log::error('social.batch_hold_failed', ['user' => $user->id, 'error' => $e->getMessage()]);
+
+            return self::refuse('hold_failed', $sent === []
+                ? 'Nothing was scheduled. Try again.'
+                : 'The posts for your client are still drafts: schedule them again. The other '.count($sent).' are scheduled.', 409, [
+                    'scheduled' => collect($sent)->map(fn (SocialPost $p) => $p->ulid)->all(),
                 ]);
-                $sent[] = $post;
-            }
-        });
+        }
+        $sent = [...$sent, ...$waiting];
 
         return response()->json(['data' => [
             'scheduled' => collect($sent)->map(fn (SocialPost $p) => new SocialPostResource($p->fresh()->load('targets.account')))->all(),
+            // Changed or deleted by the owner while the others were sent: left as they are.
+            ...($gone === [] ? [] : ['skipped' => $gone]),
         ]]);
     }
 
