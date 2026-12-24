@@ -30,6 +30,16 @@ describe('availability', function () {
             ->assertJson(['available' => false]);
     });
 
+    it('never gives out the name of a page, also with no seeded row and at sign-up', function () {
+        foreach (['social', 'compose', 'shared-plans', 'roadmap'] as $name) {
+            $this->getJson("/api/v1/handles/availability?name={$name}")->assertOk()->assertJson(['available' => false]);
+        }
+
+        $user = User::factory()->create(['email' => 'social@agency.test']);
+        \App\Support\AutoHandle::give($user);
+        expect($user->handle()->first()?->name)->toBe('social2');
+    });
+
     it('normalizes input before checking', function () {
         $this->getJson('/api/v1/handles/availability?name=Ra%20Ni!')
             ->assertOk()

@@ -78,11 +78,30 @@ class Handle extends Model
     }
 
     /**
+     * Pages of the app and the site at creatif.space/{name}, here and not only
+     * in ReservedHandleSeeder: a deploy does not run seeders, and a handle with
+     * such a name has its profile and its clients' links hidden by the page.
+     * Add a new top-level page of either site here.
+     */
+    public const ROUTES = [
+        // App (creatif.space src/app)
+        'approvals', 'channels', 'compose', 'connect', 'engage', 'insight', 'media', 'more', 'oauth',
+        'preferences', 'reports', 'share', 'shared-plans', 'social', 'space', 'whats-new',
+        // Site (creatifspace)
+        'alternatives', 'contact-sales', 'delete-account', 'docs', 'id', 'learn', 'mcp',
+        'publish', 'refund', 'roadmap', 'schedule', 'templates',
+    ];
+
+    /**
      * A handle is available when it does not exist, or exists released and
      * out of its 30-day grace window (still owned by no one, not reserved).
      */
     public static function isAvailable(string $name): bool
     {
+        if (in_array($name, self::ROUTES, true)) {
+            return false;
+        }
+
         $existing = static::query()->where('name', $name)->first();
 
         if ($existing === null) {
