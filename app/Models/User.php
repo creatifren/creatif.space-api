@@ -25,6 +25,7 @@ use Spatie\Permission\Traits\HasRoles;
  * @property string $email
  * @property string|null $google_id
  * @property string|null $apple_id
+ * @property string|null $apple_refresh_token Sign in with Apple, kept only to end it (AppleTokens)
  * @property string|null $avatar_url
  * @property array<string, string>|null $signup_attribution
  * @property string $locale
@@ -96,6 +97,7 @@ class User extends Authenticatable implements FilamentUser
     protected $hidden = [
         'google_id',
         'apple_id',
+        'apple_refresh_token',
         'password',
         'remember_token',
         'signup_next_path',
@@ -128,6 +130,7 @@ class User extends Authenticatable implements FilamentUser
             'social_settings' => 'array',
             'signup_attribution' => 'array',
             'password' => 'hashed',
+            'apple_refresh_token' => 'encrypted',
             'status' => UserStatus::class,
         ];
     }

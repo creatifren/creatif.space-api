@@ -45,6 +45,9 @@ return [
     // Sign in with Apple in the iPhone app: the `aud` of its ID tokens is the bundle id.
     'apple' => [
         'client_id' => env('APPLE_CLIENT_ID', 'space.creatif.app'),
+        // A .p8 key with Sign in with Apple on it (path or text): ends the sign-in when an account is deleted.
+        'key' => env('APPLE_SIGNIN_KEY'),
+        'key_id' => env('APPLE_SIGNIN_KEY_ID'),
     ],
 
     // Google Play Billing for the Android app (package space.creatif.app).

@@ -281,12 +281,14 @@ final class AccountDeletion
         DB::table('approver_login_tokens')->where('email', $email)->delete();
 
         app(Analytics::class)->deletePerson($user->ulid);
+        AppleTokens::revoke($user);
 
         $user->forceFill([
             'name' => 'Deleted user',
             'email' => $placeholder,
             'google_id' => null,
             'apple_id' => null,
+            'apple_refresh_token' => null,
             'avatar_url' => null,
             'password' => Str::random(64),
             'remember_token' => null,

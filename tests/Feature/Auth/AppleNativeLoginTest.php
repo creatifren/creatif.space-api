@@ -3,9 +3,12 @@
 use App\Enums\UserStatus;
 use App\Models\User;
 use App\Services\Analytics;
+use App\Support\AccountDeletion;
 use App\Support\AppleIdToken;
 use Firebase\JWT\JWT;
+use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 
 /*
@@ -118,4 +121,47 @@ it('refuses staff matched by email only, and a suspended account', function () {
 it('says apple_unavailable when the key set cannot be fetched', function () {
     $this->anStatus = 500;
     anPost(anToken())->assertStatus(503)->assertJson(['reason' => 'apple_unavailable']);
+});
+
+/** A Sign in with Apple key, as the owner would put it on the server. */
+function anSigninKey(): void
+{
+    openssl_pkey_export(openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']), $pem);
+    config(['services.apple.key' => $pem, 'services.apple.key_id' => 'KEY1234567', 'services.apns.team_id' => 'TEAM123456']);
+}
+
+it('keeps the refresh token encrypted, and ends the sign-in when the account is purged', function () {
+    anSigninKey();
+    Http::fake([
+        'appleid.apple.com/auth/token' => Http::response(['refresh_token' => 'r.apple.1']),
+        'appleid.apple.com/auth/revoke' => Http::response(null, 200),
+    ]);
+    anPost(anToken(), ['authorization_code' => 'c.one.time'])->assertOk();
+
+    $user = User::query()->sole();
+    expect($user->apple_refresh_token)->toBe('r.apple.1')
+        ->and(DB::table('users')->value('apple_refresh_token'))->not->toContain('r.apple.1')
+        ->and($user->toArray())->not->toHaveKey('apple_refresh_token');
+    Http::assertSent(fn (HttpRequest $r) => str_ends_with($r->url(), '/auth/token') && $r['code'] === 'c.one.time'
+        && $r['client_id'] === 'space.creatif.app' && substr_count((string) $r['client_secret'], '.') === 2);
+
+    AccountDeletion::purge($user);
+    Http::assertSent(fn (HttpRequest $r) => str_ends_with($r->url(), '/auth/revoke') && $r['token'] === 'r.apple.1');
+    expect(DB::table('users')->value('apple_refresh_token'))->toBeNull();
+});
+
+it('signs in and purges all the same without a key, or when Apple refuses', function () {
+    anPost(anToken(), ['authorization_code' => 'c.one.time'])->assertOk();
+    expect(User::query()->sole()->apple_refresh_token)->toBeNull();
+    Http::assertNotSent(fn (HttpRequest $r) => str_contains($r->url(), '/auth/token'));
+
+    anSigninKey();
+    Http::fake(['appleid.apple.com/auth/token' => Http::response(['error' => 'invalid_grant'], 400), 'appleid.apple.com/auth/revoke' => Http::response(null, 500)]);
+    anPost(anToken(), ['authorization_code' => 'c.used'])->assertOk();
+    $user = User::query()->sole();
+    expect($user->apple_refresh_token)->toBeNull();
+
+    $user->forceFill(['apple_refresh_token' => 'r.apple.2'])->save();
+    AccountDeletion::purge($user->fresh());
+    expect(DB::table('users')->value('status'))->toBe(UserStatus::Deleted->value);
 });
