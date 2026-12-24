@@ -4,9 +4,9 @@
 #
 # Everything runs here, not on GitHub Actions (Rizal, 24 Dec 2026). It runs what changed: the MCP server
 # (mcp/), the auto-deploy scripts (ops/autodeploy/), and for the API PHPStan + Pest on PHP 8.5, as in
-# production, and the API + MCP contract smoke. Only a migration or hand-written SQL needs GitHub: MySQL is not run here, so press
-# "Run workflow" on ci.yml for the branch once (`gh workflow run ci.yml --ref <branch>`) and wait for it.
-# No PHP 8.4+ on this machine: ./scripts/setup-php.sh first (about a minute, no root needed).
+# production, and the API + MCP contract smoke. A migration or hand-written SQL also runs on MySQL 8.0
+# (scripts/pest-mysql.sh). No PHP 8.4+ on this machine: ./scripts/setup-php.sh first (about a minute, no root
+# needed); for the MySQL step: ./scripts/setup-php.sh mysql (once, about 4 minutes).
 # Merge only when this says PASS. Migrations: merge commit message needs [migrate-ok] (Rizal's yes),
 # or the VPS holds the deploy.
 set -uo pipefail
@@ -61,13 +61,13 @@ if [[ -n "$php_changed" ]] || need '^mcp/'; then
     echo "FAIL php: no PHP 8.4+ here. Run ./scripts/setup-php.sh, then this again."; fails=$((fails + 1))
   fi
 fi
-mysql=""
 if need '^database/migrations/'; then
-  mysql="a migration"; echo "NOTE migration: needs Rizal's yes; the merge commit message must contain [migrate-ok]."
-elif git diff "$base" -- app routes | grep -qE '^\+.*(Raw\(|DB::(raw|statement|select)\()'; then mysql="hand-written SQL"; fi
+  echo "NOTE migration: needs Rizal's yes; the merge commit message must contain [migrate-ok]."
+fi
+if need '^(database/migrations/|scripts/(pest-mysql|setup-php)\.sh$)' || git diff "$base" -- app routes database | grep -qE '^\+.*(Raw\(|DB::(raw|statement|select|unprepared)\()'; then
+  step pest-mysql scripts/pest-mysql.sh
+fi
 
 echo "----"
-if [[ $fails -eq 0 && -n "$mysql" ]]; then
-  echo "CHECK PASS here ($(( $(date +%s) - t0 ))s), but there is $mysql and MySQL does not run here. Not ready to merge until ci.yml, run once by hand on this branch, is green."; exit 0
-elif [[ $fails -eq 0 ]]; then echo "CHECK PASS ($(( $(date +%s) - t0 ))s)"; exit 0
+if [[ $fails -eq 0 ]]; then echo "CHECK PASS ($(( $(date +%s) - t0 ))s)"; exit 0
 else echo "CHECK FAIL: $fails step(s) — do not merge"; exit 1; fi
