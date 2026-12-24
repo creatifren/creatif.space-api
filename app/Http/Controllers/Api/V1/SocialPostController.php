@@ -9,6 +9,7 @@ use App\Enums\SocialPostApproval;
 use App\Enums\SocialPostStatus;
 use App\Enums\SocialPostTargetStatus;
 use App\Exceptions\AccountReconnectRequired;
+use App\Exceptions\ClientApprovalRequired;
 use App\Exceptions\NeedsPublishTime;
 use App\Exceptions\PlanFeatureRequired;
 use App\Http\Controllers\Controller;
@@ -33,6 +34,7 @@ use App\Support\ProductEvents;
 use App\Support\PublishPreflight;
 use App\Support\ScheduleHorizon;
 use App\Support\SendConfirmation;
+use App\Support\SharePlan;
 use App\Support\SocialPostRelay;
 use App\Support\SocialProviders;
 use App\Support\Workspace;
@@ -889,7 +891,12 @@ class SocialPostController extends Controller
         ]);
 
         $user = $request->user();
+        // Through a connected app or API key, a client who approves first is asked (send()).
+        $asking = SendConfirmation::viaToken($request) ? SharePlan::askingLabel($socialPost) : null;
         if ($socialPost->status === SocialPostStatus::Draft) {
+            if ($asking !== null) {
+                PlanQuota::requireClientApprovals($user);
+            }
             self::requireQueueable(
                 $user,
                 isset($validated['scheduled_at']) ? self::instant($validated['scheduled_at']) : null,
@@ -935,6 +942,8 @@ class SocialPostController extends Controller
             'held_until_closer' => isset($validated['scheduled_at'])
                 && ScheduleHorizon::beyond($socialPost->provider, self::instant($validated['scheduled_at'])),
             'targets' => $targets->map(fn ($t) => array_diff_key($t, ['destination' => true]))->values()->all(),
+            // Set when the send will wait for this client instead of going out.
+            'client_approval' => $asking === null ? null : SharePlan::approvalInfo($asking),
             // Empty when every network will take it. A Pinterest board that
             // the account's only board would fill is filled at send time.
             'problems' => $problems,
@@ -991,11 +1000,22 @@ class SocialPostController extends Controller
         // client again — never sent, scheduled, or quietly downgraded to
         // the editor's own approval. A connected app cannot drop the
         // editor's own approval step either; the editor in the app can.
+        //
+        // And a post whose client approves first waits for them, whatever a
+        // connected app asks for (Rizal, 24 Dec 2026): the app's own Compose
+        // asks for it by itself. The user still confirms the preview below,
+        // which said so.
+        $viaToken = SendConfirmation::viaToken($request);
+        $asking = $viaToken ? SharePlan::askingLabel($socialPost) : null;
+        $unasked = ! isset($validated['approval']);
+        if ($asking !== null) {
+            $validated['approval'] = SocialPostApproval::Client->value;
+        }
         $asked = $validated['approval'] ?? null;
         $needsClient = in_array($socialPost->approval, [SocialPostApproval::Client, SocialPostApproval::Revision], true);
         $needsEditor = $socialPost->approval === SocialPostApproval::Awaiting;
         if (($needsClient && $asked !== SocialPostApproval::Client->value)
-            || ($needsEditor && $asked === null && SendConfirmation::viaToken($request))) {
+            || ($needsEditor && $asked === null && $viaToken)) {
             return response()->json([
                 'message' => $needsClient
                     ? 'This draft needs its client\'s approval before it can be sent or scheduled. Share it on an approval link.'
@@ -1007,7 +1027,7 @@ class SocialPostController extends Controller
         // A connected app or API key sends only what the user saw in the
         // send preview: same destinations, same price, at most 10 minutes
         // ago. Holding the draft for approval sends nothing and needs none.
-        if (! isset($validated['approval']) && SendConfirmation::viaToken($request)) {
+        if ($unasked && $viaToken) {
             if (empty($validated['confirm_token'])) {
                 return response()->json([
                     'message' => 'Sending from a connected app needs the confirm_token from GET /social-posts/{post}/send-preview.',
@@ -1031,9 +1051,15 @@ class SocialPostController extends Controller
             isset($validated['approval']) ? SocialPostApproval::from($validated['approval']) : null,
         );
         // The client approves it for a time; with none they would hit a dead end.
+        if ($asking !== null && ! isset($validated['scheduled_at'])) {
+            throw ClientApprovalRequired::needsTime($asking);
+        }
         if (($validated['approval'] ?? null) === SocialPostApproval::Client->value && ! isset($validated['scheduled_at'])) {
             throw new NeedsPublishTime([$socialPost->ulid], 'scheduled_at');
         }
+
+        // The client is emailed about posts on their plan's link: there is one from now on.
+        $link = $asking === null ? null : SharePlan::linkFor($asking);
 
         // The relay charges as it sends, and refuses before the provider if
         // the balance is short; a held draft costs nothing yet.
@@ -1051,7 +1077,8 @@ class SocialPostController extends Controller
             $relay->sendOrHold($socialPost);
         }
 
-        return new SocialPostResource($socialPost->fresh()->load('targets.account'));
+        return (new SocialPostResource($socialPost->fresh()->load('targets.account')))
+            ->additional($asking === null ? [] : ['client_approval' => SharePlan::approvalInfo($asking, $link)]);
     }
 
     /**

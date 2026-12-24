@@ -251,6 +251,16 @@ function classify(e: unknown, notFound: NotFound, stateTool?: string): ToolError
       { reason: 'not_editable' },
     );
   }
+  // The client approves this post first, and it was asked to go out without them.
+  if (code === 'client_approval_required') {
+    const b = (e.body ?? {}) as { next_step?: unknown; client_approval?: unknown };
+    return new ToolError(
+      'approval_required',
+      message,
+      `${typeof b.next_step === 'string' ? b.next_step : 'Schedule it with a time: it then waits for the client.'} Tell the user who it waits for. Do not try to send it another way, and do not change the client or its approver to get it out.`,
+      { reason: 'client_approval_required', ...(b.client_approval ? { client_approval: b.client_approval } : {}) },
+    );
+  }
   if (code === 'approval_required') {
     return new ToolError(
       'approval_required',

@@ -110,6 +110,37 @@ final class SharePlan
         return (bool) ($label->getAttributes()['share_ask'] ?? true) && ! self::startsViewOnly($label);
     }
 
+    /**
+     * The client who approves this post before it goes out, or null. The same
+     * rule as the app's Compose (askingLabel in lib/n/compose-api.ts): the
+     * first client by name on any of its accounts that has an approver and
+     * whose plan asks for approval. Never the sample client.
+     */
+    public static function askingLabel(SocialPost $post): ?ClientLabel
+    {
+        return ClientLabel::query()->real()
+            ->whereNotNull('approver_email')->where('approver_email', '!=', '')
+            ->whereHas('accounts', fn ($q) => $q->whereIn('social_accounts.id', $post->targets()->select('social_account_id')))
+            ->orderBy('name')->orderBy('id')->get()
+            ->first(fn (ClientLabel $label) => self::labelAsks($label));
+    }
+
+    /**
+     * Who a post waits for, for the owner's connected app. With the plan's
+     * link once there is one.
+     *
+     * @return array{client_id: string, client: string, approver: string, share_url?: string|null}
+     */
+    public static function approvalInfo(ClientLabel $label, ?SocialApprovalLink $link = null): array
+    {
+        return [
+            'client_id' => $label->ulid,
+            'client' => $label->name,
+            'approver' => $label->approver_name ?: (string) $label->approver_email,
+            ...($link === null ? [] : ['share_url' => self::url($link->loadMissing('user.handle'))]),
+        ];
+    }
+
     private static function everShared(ClientLabel|SocialAccount $target): bool
     {
         $query = SocialApprovalLink::query()->where('user_id', $target->user_id);

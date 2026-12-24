@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ToolError } from '../errors.js';
 import { idempotencyKey, V1Error } from '../v1.js';
 import { defineTool, describeTool, type ToolContext } from './define.js';
-import { PreviewTokens } from './m2.js';
+import { PreviewTokens, type ClientApproval } from './m2.js';
 import { shapePost, type V1Post } from './shape.js';
 
 /**
@@ -18,7 +18,7 @@ interface RetryPreview {
   post_id: string;
   status: string;
   retryable: boolean;
-  blocked: { code: string; message: string } | null;
+  blocked: { code: string; message: string; next_step?: string; client_approval?: ClientApproval } | null;
   targets: { channel_id: string | null; platform: string | null; username: string | null; usable: boolean; failure_code: string; reason: string | null; credits: number }[];
   credits: { price: number; from_topup: number; monthly_balance: number; topup_balance: number };
   confirm_token?: string;
@@ -59,7 +59,10 @@ function previewResult(p: RetryPreview) {
       failed,
       blocked: p.blocked?.message ?? 'This post cannot be retried now.',
       blocked_code: p.blocked?.code,
-      next: 'Tell the user why it cannot be retried now (blocked), and what to do first.',
+      ...(p.blocked?.client_approval ? { waits_for: p.blocked.client_approval } : {}),
+      next: p.blocked?.code === 'client_approval_required'
+        ? 'Nothing was sent. Tell the user this client approves first and never approved this post. If they agree, draft_post the same content for the failed channels, then schedule_post it with a new time: it then waits for the client. Do not change the client or its approver to get it out.'
+        : 'Tell the user why it cannot be retried now (blocked), and what to do first.',
     };
   }
 
@@ -82,7 +85,7 @@ export const retryPost = defineTool({
     does: 'Sends the FAILED channels of a post again (the ones that already went out are left alone), after the user agrees to a preview of each failure’s reason and the Credit cost.',
     when: 'when get_post or list_posts shows a post failed (status "failed", or a channel with a fail_code) and the user wants to try again. For a draft that was never sent, use publish_post instead.',
     example: 'retry_post { "post_id": "01JD…" } → preview { failed: [{ platform, failure_code: "platform_unavailable", reason }], credit_cost }; then retry_post { "post_id": "01JD…", "confirm": true } → { post, retried, note }',
-    rules: 'Two steps: confirm false (default) gives the preview; show it, and only after the user explicitly agrees call again with confirm: true. The confirm retries exactly what the preview showed (a signed token, valid 10 minutes). It goes public again on those networks. Credits are charged again (the failure gave them back). failure_code is stable: network_rejected = the network said no without a reason; not_confirmed = the network never confirmed it within 5 minutes, so it was stopped before going out and a retry sends it fresh; reasons like missing_board, content_too_long or needs_video need the post changed first (update_post), or the retry fails the same way.',
+    rules: 'Two steps: confirm false (default) gives the preview; show it, and only after the user explicitly agrees call again with confirm: true. The confirm retries exactly what the preview showed (a signed token, valid 10 minutes). It goes public again on those networks. Credits are charged again (the failure gave them back). failure_code is stable: network_rejected = the network said no without a reason; not_confirmed = the network never confirmed it within 5 minutes, so it was stopped before going out and a retry sends it fresh; a post whose client approves first, and never did, is not retried (blocked_code client_approval_required); reasons like missing_board, content_too_long or needs_video need the post changed first (update_post), or the retry fails the same way.',
     errors: [
       ['not_failed', 'nothing failed: get_post shows each channel’s status; do not retry'],
       ['preview_stale', 'nothing was sent; show the user the new preview in details.preview and confirm again only if they agree'],
