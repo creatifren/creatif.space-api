@@ -31,7 +31,34 @@ it('says when an account does not exist, and marks nothing by itself', function 
 it('never lets an account mark itself', function () {
     $user = User::factory()->create();
 
-    $this->actingAs($user)->patchJson('/api/v1/me/profile', ['name' => 'A', 'internal_at' => now()->toIso8601String()]);
+    $this->actingAs($user)->patchJson('/api/v1/me/profile', ['name' => 'A', 'internal_at' => now()->toIso8601String()])->assertOk();
 
     expect($user->refresh()->internal_at)->toBeNull();
+});
+
+it('is about reports only: the emails stay', function () {
+    $user = User::factory()->create(['is_staff' => false]);
+    $user->forceFill(['internal_at' => now(), 'internal_note' => 'owner'])->save();
+
+    expect(Analytics::isInternal($user))->toBeTrue()
+        ->and(Analytics::skipsLifecycleEmail($user))->toBeFalse();
+});
+
+it('marks the listed accounts when it runs, also a second time, and no others', function () {
+    $listed = User::factory()->create(['is_staff' => false]);
+    $other = User::factory()->create(['is_staff' => false]);
+    $path = collect(glob(database_path('migrations/*_users_internal_at.php')))->first();
+    $source = (string) file_get_contents($path);
+    // The same migration with this test's account in the list.
+    preg_match('/[a-f0-9]{64}/', $source, $m);
+    $copy = tempnam(sys_get_temp_dir(), 'mig').'.php';
+    file_put_contents($copy, str_replace($m[0], hash('sha256', $listed->ulid), $source));
+    $migration = require $copy;
+
+    $migration->up();
+    $migration->up();
+    unlink($copy);
+
+    expect($listed->refresh()->internal_note)->toBe('tester')
+        ->and($other->refresh()->internal_at)->toBeNull();
 });

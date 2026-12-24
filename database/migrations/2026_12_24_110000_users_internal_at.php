@@ -1,20 +1,21 @@
 <?php
 
+use App\Services\Analytics;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Our own accounts and the hired testers, marked so every report leaves them
- * out (Analytics::isInternal). Additive: two nullable columns; no account is
- * changed otherwise and none is deleted. The accounts are named by the
+ * Our own and the test accounts, marked so reports leave them out
+ * (Analytics::isInternal). Additive: two nullable columns; no account is
+ * changed otherwise and none is deleted, and their emails stay as they were. The accounts are named by the
  * SHA-256 of their ulid, because this repository is public. Others later:
  * php artisan support:internal.
  */
 return new class extends Migration
 {
-    /** The paid closed test of the Android app (21 and 23 Nov 2026). */
+    /** Test accounts. */
     private const TESTERS = [
         'cacea0ba4de785aaee7f58f144baa29c217c9a139d2b840340d26864158bc53e',
         'ecd7c3b02f2762ff7aa8083694cb14dd638f5bbb8cf5823d36b4f729893a35d8',
@@ -49,10 +50,13 @@ return new class extends Migration
 
     public function up(): void
     {
-        Schema::table('users', function (Blueprint $table) {
-            $table->timestamp('internal_at')->nullable();
-            $table->string('internal_note', 40)->nullable();
-        });
+        // Each on its own, so a run that stopped halfway can be run again.
+        foreach (['internal_at' => fn (Blueprint $t) => $t->timestamp('internal_at')->nullable(),
+            'internal_note' => fn (Blueprint $t) => $t->string('internal_note', 40)->nullable()] as $column => $add) {
+            if (! Schema::hasColumn('users', $column)) {
+                Schema::table('users', fn (Blueprint $table) => $add($table));
+            }
+        }
 
         $notes = array_fill_keys(self::TESTERS, 'tester') + array_fill_keys(self::OWNER, 'owner');
         DB::table('users')->select(['id', 'ulid'])->orderBy('id')->chunkById(500, function ($rows) use ($notes): void {
@@ -60,6 +64,8 @@ return new class extends Migration
                 $note = $notes[hash('sha256', (string) $row->ulid)] ?? null;
                 if ($note !== null) {
                     DB::table('users')->where('id', $row->id)->update(['internal_at' => now(), 'internal_note' => $note]);
+                    // PostHog kept is_internal=false from their sign-up.
+                    app(Analytics::class)->set((string) $row->ulid, ['is_internal' => true]);
                 }
             }
         });

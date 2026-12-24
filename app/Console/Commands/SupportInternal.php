@@ -17,7 +17,7 @@ use Illuminate\Console\Command;
  */
 class SupportInternal extends Command
 {
-    protected $signature = 'support:internal {ulid?* : Account ids (ULID)} {--note=tester : Why: tester or owner} {--off : Take the mark off}';
+    protected $signature = 'support:internal {ulid?* : Account ids (ULID)} {--note= : Why: tester (default) or owner} {--off : Take the mark off}';
 
     protected $description = 'Mark accounts as internal (left out of reports), or take the mark off';
 
@@ -45,7 +45,7 @@ class SupportInternal extends Command
             }
             $user->forceFill([
                 'internal_at' => $off ? null : ($user->internal_at ?? now()),
-                'internal_note' => $off ? null : mb_substr((string) $this->option('note'), 0, 40),
+                'internal_note' => $off ? null : mb_substr((string) ($this->option('note') ?: ($user->internal_note ?? 'tester')), 0, 40),
             ])->save();
             $analytics->set($user->ulid, ['is_internal' => Analytics::isInternal($user)]);
             $this->info($ulid.($off ? ' is a normal account again.' : ' is marked internal.'));

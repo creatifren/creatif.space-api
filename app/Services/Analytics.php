@@ -112,6 +112,16 @@ class Analytics
         return self::isInternalEmail((string) ($user->getAttributes()['email'] ?? ''));
     }
 
+    /**
+     * Internal, and also kept off the weekly digest and the connect nudge. An
+     * account only marked for reports (internal_at) still gets its emails.
+     */
+    public static function skipsLifecycleEmail(User $user): bool
+    {
+        return (bool) ($user->getAttributes()['is_staff'] ?? false)
+            || self::isInternalEmail((string) ($user->getAttributes()['email'] ?? ''));
+    }
+
     /** Our own inbox, always, plus ANALYTICS_INTERNAL_EMAILS and _DOMAINS. */
     public const ALWAYS_INTERNAL = ['hello@creatif.space'];
 
