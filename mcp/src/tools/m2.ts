@@ -341,7 +341,7 @@ export const checkApprovalStatus = defineTool({
   description: describeTool({
     does: "Checks where client approval stands — for one post (post_id) or a whole approval link (link_id): approved / waiting / changes requested, who decided and when, and the open feedback threads.",
     when: "after create_approval_link, to follow the client’s decisions. Give exactly one of post_id or link_id. For a post’s full detail (media, delivery), use get_post.",
-    rules: "A post the client did not approve in time does not go out: it reads status \"failed\" with not_approved_in_time true. Give it a new time with update_post (scheduled_at) and it waits for the same client again; retry_post does not work on it.",
+    rules: "A post the client did not approve in time does not go out: it reads status \"failed\" with not_approved_in_time true. Give it a new time with update_post (scheduled_at) and it waits for the same approver again; retry_post does not work on it.",
     example: "check_approval_status { \"link_id\": \"01JL…\" } → { link, posts: [{ id, approval, approval_by, approval_at, open_feedback }] }",
     errors: [
       ["invalid_input", "pass exactly one of post_id or link_id"],
@@ -455,7 +455,7 @@ export const notApprovedInTime = (post: Pick<V1Post, 'status' | 'approval' | 'fa
 
 const late = (post: V1Post) =>
   notApprovedInTime(post)
-    ? { not_approved_in_time: true, next_step: `Nothing went out. Ask the user for a new time, then update_post { "post_id": "${post.id}", "scheduled_at": "<new time>" }: the post waits for the same client again.` }
+    ? { not_approved_in_time: true, next_step: `Nothing went out. Ask the user for a new time, then update_post { "post_id": "${post.id}", "scheduled_at": "<new time>" }: the post waits for the same approver again.` }
     : {};
 
 /** The post's current media as the API takes it back: url, plus a video cover when there is one. */
@@ -467,7 +467,7 @@ export const updatePost = defineTool({
   title: 'Update a post',
   description: describeTool({
     does: "Changes a draft or a post still waiting for approval: its caption, scheduled time, labels, media or (drafts only) the Pinterest board. file_ids REPLACES the post’s media — the media not listed is removed from the post.",
-    when: "to edit an existing draft instead of drafting a new one, or to give a post that was not approved in time a new scheduled_at (it then waits for the same client again). Posts already queued to publish, published or otherwise done cannot be changed from here — the user edits those in creatif.space.",
+    when: "to edit an existing draft instead of drafting a new one, or to give a post that was not approved in time a new scheduled_at (it then waits for the same approver again). Posts already queued to publish, published or otherwise done cannot be changed from here — the user edits those in creatif.space.",
     example: "update_post { \"post_id\": \"01JD…\", \"caption\": \"New caption\", \"add_file_ids\": [\"01JE…\"] }",
     rules: "Media: file_ids REPLACES the post’s media with these library files ([] removes all); add_file_ids keeps the current media and adds these after it (10 items at most). Ids come from list_files, or from confirm_media_upload for a new upload. " + ALT_RULE,
     errors: [
