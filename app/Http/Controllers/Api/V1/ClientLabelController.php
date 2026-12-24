@@ -216,7 +216,7 @@ class ClientLabelController extends Controller
             'report_email' => $label->report_email,
             // v1.32 Share plan: creatif.space/{handle}/{slug} and its one switch.
             'slug' => $label->slug,
-            'share_ask' => (bool) ($label->getAttributes()['share_ask'] ?? true),
+            'share_ask' => \App\Support\SharePlan::labelAsks($label),
             'reply_style' => $label->reply_style,
             'caption_style' => \App\Support\CaptionStyle::ofClient($label),
             'sample' => (bool) $label->is_demo,

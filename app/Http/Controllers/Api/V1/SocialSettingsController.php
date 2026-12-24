@@ -18,8 +18,8 @@ use Illuminate\Support\Str;
 class SocialSettingsController extends Controller
 {
     /**
-     * v10.1 Post settings: `approval_default` — new posts need approval for
-     * clients with an approver (Compose's default); `remind_approver` — the
+     * v10.1 Post settings: `approval_default` — "Ask for approval on new
+     * shared plans": what a Share plan's switch starts on (SharePlan::linkFor); `remind_approver` — the
      * Content Plan reminder email (SendContentPlanReminders), once, 24 hours
      * before the first waiting post. Both on unless turned off.
      *
