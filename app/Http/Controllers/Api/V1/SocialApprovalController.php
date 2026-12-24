@@ -466,7 +466,7 @@ class SocialApprovalController extends Controller
             return response()->json(['message' => 'A link needs at least one post — revoke it instead.'], 422);
         }
 
-        DB::transaction(function () use ($link, $validated, $add, $remove, $scope): void {
+        DB::transaction(function () use ($request, $link, $validated, $add, $remove, $scope): void {
             $fields = array_intersect_key($validated, array_flip(['title', 'client_name', 'approver_email']));
             if (array_key_exists('client_id', $validated)) {
                 $fields['client_label_id'] = $validated['client_label_id'] ?? null;

@@ -323,19 +323,24 @@ it('only the client it waits for gets the email', function () {
     Notification::assertSentOnDemand(SharePlanInvite::class, fn ($n, $c, $notifiable) => $notifiable->routes['mail'] === 'dina@kopi.test');
 });
 
-it('the owner can still send a held post to somebody else by hand, in the app', function () {
+it('the owner can still send a held post to somebody else by hand, in the app', function (bool $added) {
     [$owner, $key] = caOwner($this);
     $post = caDraft($owner, caAccount($owner));
     $at = caAt();
     caSend($this, $key, $post, ['scheduled_at' => $at, 'confirm_token' => caPreview($this, $key, $post, $at)->json('data.confirm_token')])->assertOk();
 
     app('auth')->forgetGuards();
-    $token = SocialApprovalLink::query()->where('ulid', $this->flushHeaders()->actingAs($owner, 'web')
-        ->postJson('/api/v1/social-approval-links', ['post_ids' => [$post->ulid], 'approver_email' => 'budi@kopi.test'])->assertCreated()->json('data.id'))->sole()->token;
+    $web = $this->flushHeaders()->actingAs($owner, 'web');
+    $first = $added ? caDraft($owner, caAccount($owner, null, ['name' => 'Other']), ['scheduled_at' => now()->addDays(4)]) : $post;
+    $id = $web->postJson('/api/v1/social-approval-links', ['post_ids' => [$first->ulid], 'approver_email' => 'budi@kopi.test'])->assertCreated()->json('data.id');
+    if ($added) {
+        $web->patchJson("/api/v1/social-approval-links/{$id}", ['add_post_ids' => [$post->ulid]])->assertOk();
+    }
+    $token = SocialApprovalLink::query()->where('ulid', $id)->sole()->token;
     $budi = User::query()->findOrFail(User::factory()->create(['email' => 'budi@kopi.test'])->id);
     app('auth')->forgetGuards();
     $this->actingAs($budi, 'web')->postJson("/api/v1/a/{$token}/posts/{$post->ulid}/decision", ['decision' => 'approve'])->assertOk();
-});
+})->with(['a new link' => false, 'added to a link' => true]);
 
 it('ways around it: a link made in the app to themselves is not approved through Claude either', function () {
     [$owner, $key] = caOwner($this);
