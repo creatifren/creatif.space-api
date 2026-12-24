@@ -213,11 +213,16 @@ class OutstandConnectController extends Controller
             ->where('status', SocialAccountStatus::Connected)
             ->count();
 
-        $connected > 0
+        // Nothing on the network they signed in to: the accounts they had on
+        // other networks do not make this sign-in a success.
+        $landed = $connected > 0
+            && ($network === null || in_array($network, array_column($remote, 'platform'), true));
+
+        $landed
             ? Log::info('social.connect_return', $log + ['outcome' => 'synced'])
             : Log::warning('social.connect_return', $log + ['outcome' => 'nothing']);
 
-        if ($connected === 0) {
+        if (! $landed) {
             return self::failed($network, 'no_account');
         }
 

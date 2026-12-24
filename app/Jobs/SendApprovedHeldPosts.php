@@ -56,7 +56,19 @@ class SendApprovedHeldPosts implements ShouldQueue
 
     private const BATCH = 100;
 
+    /** No new send is started after this long; the rest waits for the next run (every 5 minutes). */
+    private const RUN_SECONDS = 180;
+
+    /** Longer than one send can take, as this job's own limit is. */
+    private const LOCK_SECONDS = 900;
+
     public int $tries = 1;
+
+    /**
+     * A send uploads its video to the relay inside this job. At the default
+     * 60 s the job was killed on the way (twice on 20 Dec 2026).
+     */
+    public int $timeout = 900;
 
     public function handle(SocialPostRelay $relay): void
     {
@@ -73,12 +85,16 @@ class SendApprovedHeldPosts implements ShouldQueue
             ->limit(self::BATCH)
             ->get(['id', 'provider', 'scheduled_at']);
 
+        $started = microtime(true);
         foreach ($held as $row) {
+            if (microtime(true) - $started > self::RUN_SECONDS) {
+                return;
+            }
             if (ScheduleHorizon::beyond($row->provider, $row->scheduled_at)) {
                 continue;
             }
 
-            Cache::lock("social-post:{$row->id}:approve", 120)->get(function () use ($row, $relay): void {
+            Cache::lock("social-post:{$row->id}:approve", self::LOCK_SECONDS)->get(function () use ($row, $relay): void {
                 $post = SocialPost::query()->with('user')->find($row->id);
                 if ($post === null || ! SocialPostRelay::heldForLater($post)
                     || ScheduleHorizon::beyond($post->provider, $post->scheduled_at)) {
