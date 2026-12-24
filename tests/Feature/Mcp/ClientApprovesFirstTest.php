@@ -11,6 +11,7 @@ use App\Models\SocialPost;
 use App\Models\Subscription;
 use App\Models\User;
 use App\Notifications\SharePlanInvite;
+use App\Services\Analytics;
 use App\Support\ApprovalConfirmation;
 use App\Support\Credits;
 use App\Support\SendConfirmation;
@@ -296,4 +297,24 @@ it('the app itself is unchanged: it asks for the client\'s approval by its own',
     $this->flushHeaders()->actingAs($owner, 'web')->postJson("/api/v1/social-posts/{$post->ulid}/send", ['scheduled_at' => caAt()])
         ->assertOk()->assertJsonPath('data.approval', null);
     expect($post->fresh()->provider_post_id)->not->toBeNull();
+});
+
+it('counts what was scheduled before without the client, and changes nothing', function () {
+    [$owner] = caOwner($this);
+    $asks = caAccount($owner);
+    $free = caAccount($owner, null, ['name' => 'No approver']);
+    $at = ['status' => 'scheduled', 'scheduled_at' => now()->addDays(3)];
+    $old = caDraft($owner, $asks, $at);
+    caDraft($owner, $asks, [...$at, 'scheduled_at' => now()->addDays(30)]);
+    caDraft($owner, $asks, [...$at, 'approval' => 'client']);
+    caDraft($owner, $asks, ['status' => 'published', 'scheduled_at' => now()->subDay()]);
+    caDraft($owner, $free, $at);
+    $fake = Analytics::fake();
+
+    $this->artisan('approvals:count-unasked')
+        ->expectsOutput('{"scheduled":3,"unasked":2,"unasked_internal":0,"unasked_next_7_days":1,"unasked_owners":1}')->assertSuccessful();
+
+    expect($old->fresh()->approval)->toBeNull()->and($old->fresh()->status->value)->toBe('scheduled');
+    expect(json_encode($fake))->not->toContain('owner@studio.test');
+    Http::assertNothingSent();
 });
