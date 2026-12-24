@@ -2,7 +2,9 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Enums\SocialPostApproval;
 use App\Exceptions\AccountReconnectRequired;
+use App\Exceptions\ClientApprovalRequired;
 use App\Exceptions\NotEnoughCredits;
 use App\Exceptions\PostNotRetryable;
 use App\Http\Controllers\Controller;
@@ -11,7 +13,9 @@ use App\Models\SocialPost;
 use App\Models\SocialPostTarget;
 use App\Support\Credits;
 use App\Support\SendConfirmation;
+use App\Support\SharePlan;
 use App\Support\SocialPostRelay;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -40,11 +44,14 @@ class PublishRetryController extends Controller
 
         $blocked = null;
         try {
+            self::requireClientYes($request, $socialPost, $failed);
             SocialPostRelay::requireRetryable($socialPost, $failed);
         } catch (PostNotRetryable $e) {
             $blocked = ['code' => $e->errorCode, 'message' => $e->getMessage()];
         } catch (AccountReconnectRequired $e) {
             $blocked = ['code' => AccountReconnectRequired::CODE, 'message' => $e->getMessage()];
+        } catch (ClientApprovalRequired $e) {
+            $blocked = $e->body();
         } catch (NotEnoughCredits $e) {
             $blocked = ['code' => $e->errorCode, 'message' => $e->getMessage()];
         }
@@ -96,6 +103,7 @@ class PublishRetryController extends Controller
             if (SocialPostRelay::failedTargets($socialPost)->isEmpty()) {
                 throw PostNotRetryable::notFailed();
             }
+            self::requireClientYes($request, $socialPost, SocialPostRelay::failedTargets($socialPost));
             if (! SendConfirmation::matches($request->user(), $socialPost, $validated['confirm_token'], SendConfirmation::RETRY)) {
                 return response()->json([
                     'message' => 'The preview is out of date (destinations or Credits changed, or 10 minutes passed). Show the user a new preview and confirm again.',
@@ -109,6 +117,26 @@ class PublishRetryController extends Controller
         return (new SocialPostResource($socialPost->fresh()->load('targets.account')))
             ->additional(['retried' => $retried])
             ->response();
+    }
+
+    /**
+     * Through a connected app or API key, a post whose client approves first
+     * goes out again only if somebody approved it before it failed.
+     *
+     * @param  Collection<int, SocialPostTarget>  $failed
+     *
+     * @throws ClientApprovalRequired
+     */
+    private static function requireClientYes(Request $request, SocialPost $post, Collection $failed): void
+    {
+        if ($failed->isEmpty() || $post->approval === SocialPostApproval::Approved || ! SendConfirmation::viaToken($request)) {
+            return;
+        }
+        // Only the channels that go again count.
+        $asking = SharePlan::askingLabelOn($failed->pluck('social_account_id')->all());
+        if ($asking !== null) {
+            throw ClientApprovalRequired::retry($asking);
+        }
     }
 
     /** POST /social-posts/{post}/mark-live — "It's live": the owner saw a not_confirmed post on the network. */

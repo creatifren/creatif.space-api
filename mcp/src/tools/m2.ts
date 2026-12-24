@@ -4,7 +4,7 @@ import { idempotencyKey, V1Error, V1Unavailable } from '../v1.js';
 import { defineTool, describeTool, type ToolContext } from './define.js';
 import { ALT_RULE, altTextsInput } from './altText.js';
 import { pinterestBoardInput, pinterestOptionsOn } from './pinterest.js';
-import { shapePost, type V1Post } from './shape.js';
+import { displayStatus, shapePost, type V1Post } from './shape.js';
 
 /** A repeat of the same create_approval_link within this window gets the first link back. */
 const LINK_DEDUPE_MS = 10 * 60_000;
@@ -17,6 +17,21 @@ const confirm = z
   .default(false)
   .describe('Leave false first: you get a preview (channels and Credit cost). Set true only after the user explicitly agreed to that preview.');
 
+/** Who a post waits for (API: SharePlan::approvalInfo). */
+export interface ClientApproval {
+  client_id: string;
+  client: string;
+  approver: string;
+  /** The client's one fixed link; null without a username. Only once the post waits. */
+  share_url?: string | null;
+}
+
+/** What to tell the user about a post that now waits for its client. */
+export const waitingNote = (a: ClientApproval): string =>
+  `Not published: it waits for ${a.approver} (client ${a.client}) and goes out at scheduled_at once they approve. Credits are charged then. They get an email in about 15 minutes. ` +
+  (a.share_url ? `Tell the user who it waits for and give them this link to share: ${a.share_url}.` : 'Tell the user who it waits for; the link to share needs a username (Profile in creatif.space).') +
+  ' check_approval_status with post_id shows the answer. If they do not approve in time, nothing goes out.';
+
 export interface SendPreview {
   post_id: string;
   sendable: boolean;
@@ -24,7 +39,10 @@ export interface SendPreview {
   scheduled_at: string | null;
   targets: { channel_id: string; platform: string; username: string | null; usable: boolean; credits: number }[];
   credits: { price: number; from_topup: number; monthly_balance: number; topup_balance: number; can_afford: boolean };
-  /** Signed by the API: user + post + destinations + Credit price, 10 minutes. */
+  /** The client who approves first: the post waits for them instead of going out. */
+  client_approval?: ClientApproval | null;
+  problems?: { account_id: string; platform: string; code: string; reason: string }[];
+  /** Signed by the API: user + post + destinations + Credit price + who approves first, 10 minutes. */
   confirm_token?: string;
   confirm_expires_at?: string;
 }
@@ -101,7 +119,7 @@ async function stillSending(ctx: ToolContext, postId: string, action: 'publish' 
   let post: { status: string; scheduled_at: string | null } = { status: 'unknown', scheduled_at: null };
   try {
     const { data } = await ctx.v1.get<{ data: V1Post }>(`/social-posts/${encodeURIComponent(postId)}`);
-    post = { status: data.status, scheduled_at: data.scheduled_at };
+    post = { status: displayStatus(data), scheduled_at: data.scheduled_at };
   } catch {
     /* status unknown for now */
   }
@@ -109,7 +127,7 @@ async function stillSending(ctx: ToolContext, postId: string, action: 'publish' 
     still_running: true,
     post_id: postId,
     ...post,
-    next_step: `The ${action === 'schedule' ? 'scheduling' : 'publish'} was accepted and is still going through (media upload to the networks can take a minute; the Credits are already held). Do not send it again or make a new preview. Wait about a minute, then call ${action === 'schedule' ? 'schedule_post' : 'publish_post'} again with the same post and confirm: true to get the final answer — it is never sent twice — or check get_post.`,
+    next_step: `The ${action === 'schedule' ? 'scheduling' : 'publish'} was accepted and is still going through (media upload to the networks can take a minute). Do not send it again or make a new preview. Wait about a minute, then call ${action === 'schedule' ? 'schedule_post' : 'publish_post'} again with the same post and confirm: true to get the final answer — it is never sent twice — or check get_post.`,
   };
 }
 
@@ -125,7 +143,7 @@ async function confirmedSend(
   action: 'publish' | 'schedule',
   body: Record<string, unknown>,
   scheduledAt?: string,
-): Promise<{ data: V1Post } | (ReturnType<typeof previewResult> & { note: string }) | Awaited<ReturnType<typeof stillSending>>> {
+): Promise<{ data: V1Post; client_approval?: ClientApproval } | (ReturnType<typeof previewResult> & { note: string }) | Awaited<ReturnType<typeof stillSending>>> {
   const user = ctx.auth.extra.userUlid;
   const token = previewTokens.take(user, postId);
   if (!token) {
@@ -133,7 +151,7 @@ async function confirmedSend(
     return { ...fresh, note: 'No current preview of this post had been shown (or it expired after 10 minutes), so nothing was sent. Show the user this preview first.' };
   }
   try {
-    const res = await ctx.v1.post<{ data: V1Post }>(`/social-posts/${encodeURIComponent(postId)}/send`, { ...body, confirm_token: token }, {
+    const res = await ctx.v1.post<{ data: V1Post; client_approval?: ClientApproval }>(`/social-posts/${encodeURIComponent(postId)}/send`, { ...body, confirm_token: token }, {
       idempotencyKey: idempotencyKey('send', user, postId, token, JSON.stringify(body)),
       timeoutMs: SEND_TIMEOUT_MS,
     });
@@ -159,11 +177,14 @@ async function confirmedSend(
   }
 }
 
-const isSent = (r: object): r is { data: V1Post } => 'data' in r;
+const isSent = (r: object): r is { data: V1Post; client_approval?: ClientApproval } => 'data' in r;
 
 function previewResult(p: SendPreview, action: 'publish' | 'schedule', scheduledAt?: string) {
   const blocked: string[] = [];
-  if (!p.credits.can_afford) blocked.push('not enough Credits — the user must top up first');
+  const client = p.client_approval;
+  if (client && action === 'publish') blocked.push(`${client.approver} (client ${client.client}) approves this post first, so it cannot go out right now`);
+  // A post that waits for its client is paid for when it goes out.
+  if (!client && !p.credits.can_afford) blocked.push('not enough Credits — the user must top up first');
   const stale = p.targets.filter((t) => !t.usable);
   if (stale.length) blocked.push(`reconnect required for: ${stale.map((t) => `${t.platform} ${t.username ?? ''}`.trim()).join(', ')}`);
 
@@ -177,9 +198,16 @@ function previewResult(p: SendPreview, action: 'publish' | 'schedule', scheduled
     credits_from_topup: p.credits.from_topup,
     monthly_balance: p.credits.monthly_balance,
     topup_balance: p.credits.topup_balance,
+    ...(client ? { waits_for: client } : {}),
+    // What a network would refuse as the post is now: the send answers the same.
+    ...(p.problems?.length ? { problems: p.problems.map((x) => ({ platform: x.platform, reason: x.reason })) } : {}),
     ...(blocked.length ? { blocked } : {}),
-    next: blocked.length
+    next: client && action === 'publish'
+      ? 'Nothing was sent. Tell the user who approves this post first, ask for a time, then call schedule_post with it: the post waits for the client and goes out at that time once they approve. Do not change the client or its approver to get it out.'
+      : blocked.length
       ? 'This cannot go out yet — tell the user what is blocking it.'
+      : client
+      ? `Show the user the channels, the time and that it goes to ${client.approver} for approval first: it is not published until they approve, and the Credits are charged then. Only if they explicitly agree, call schedule_post again with the same arguments and confirm: true.`
       : `Show the user these channels and the Credit cost. Only if they explicitly agree, call ${action === 'publish' ? 'publish_post' : 'schedule_post'} again with the same arguments and confirm: true.`,
   };
 }
@@ -561,7 +589,7 @@ export const schedulePost = defineTool({
     does: "Schedules a DRAFT to publish at a future time on its channels, after the user agrees to a preview of channels and Credit cost.",
     when: "when the user wants a draft to go out later; use publish_post to send now, and create_approval_link if a client must approve first. Two steps: call with confirm false (default) to get the preview; show it to the user, and only after they explicitly agree call again with confirm: true.",
     example: "schedule_post { \"post_id\": \"01JD…\", \"scheduled_at\": \"2026-12-01T09:00:00+07:00\" } → preview; then the same call with \"confirm\": true → { post, note }",
-    rules: "The confirm sends exactly what that preview showed (a signed confirm_token kept by the server, valid 10 minutes). Credits are charged when it is scheduled (Monthly Credits first, then the Top-up balance; on every plan); a post more than 30 days ahead is held by Creatif Space and charged when it is sent, about 30 days before its time. On some plans, scheduled_at is at most 7 days ahead and at most 10 posts can be queued; on others, up to 180 days ahead.",
+    rules: "The confirm sends exactly what that preview showed (a signed confirm_token kept by the server, valid 10 minutes). Credits are charged when it is scheduled (Monthly Credits first, then the Top-up balance; on every plan); a post more than 30 days ahead is held by Creatif Space and charged when it is sent, about 30 days before its time. A post on the channels of a client who approves first is held until they approve (waits_for names them): it goes out at its time only after their yes, and Credits are charged then. On some plans, scheduled_at is at most 7 days ahead and at most 10 posts can be queued; on others, up to 180 days ahead.",
     errors: [
       ["preview_stale", "nothing was sent; show the user the new preview in details.preview and confirm again only if they agree"],
       ["insufficient_credits or quota_exceeded", "pass the message on as it is (nothing was charged); retry only once the user has more Credits"],
@@ -593,6 +621,7 @@ export const schedulePost = defineTool({
     }
     const res = await confirmedSend(ctx, args.post_id, 'schedule', { scheduled_at: args.scheduled_at }, args.scheduled_at);
     if (!isSent(res)) return res;
+    if (res.client_approval) return { post: shapePost(res.data), waits_for: res.client_approval, note: waitingNote(res.client_approval) };
     return { post: shapePost(res.data), note: 'Scheduled. It will publish at scheduled_at on the listed channels.' };
   },
 });
@@ -604,8 +633,9 @@ export const publishPost = defineTool({
     does: "Publishes a DRAFT now on its channels — it goes public and cannot be undone — after the user agrees to a preview of channels and Credit cost.",
     when: "only when the user wants it out now; use schedule_post for later and create_approval_link if a client must approve first. Two steps: call with confirm false (default) to get the preview; show it to the user, and only after they explicitly agree call again with confirm: true.",
     example: "publish_post { \"post_id\": \"01JD…\" } → preview; then publish_post { \"post_id\": \"01JD…\", \"confirm\": true } → { post, note }; then get_post for each channel’s link",
-    rules: "The confirm sends exactly what that preview showed (a signed confirm_token kept by the server, valid 10 minutes). Credits are charged (Monthly Credits first, then the Top-up balance; on every plan).",
+    rules: "The confirm sends exactly what that preview showed (a signed confirm_token kept by the server, valid 10 minutes). Credits are charged (Monthly Credits first, then the Top-up balance; on every plan). A post on the channels of a client who approves first is never published now: the preview says who (waits_for); schedule it with a time instead.",
     errors: [
+      ["approval_required", "nothing was sent: details.client_approval approves first; ask for a time and use schedule_post"],
       ["preview_stale", "nothing was sent; show the user the new preview in details.preview and confirm again only if they agree"],
       ["insufficient_credits or quota_exceeded", "pass the message on as it is (nothing was charged); retry only once the user has more Credits"],
       ["plan_required", "pass the message on as it is"],

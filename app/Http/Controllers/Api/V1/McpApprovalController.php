@@ -2,14 +2,18 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Exceptions\ClientApprovalRequired;
 use App\Http\Controllers\Controller;
 use App\Models\SocialApprovalLink;
+use App\Models\SocialPost;
 use App\Models\User;
 use App\Support\ApprovalConfirmation;
 use App\Support\ApproverGate;
 use App\Support\PlanScope;
 use App\Support\SendConfirmation;
+use App\Support\SharePlan;
 use App\Support\SocialPostRelay;
+use App\Support\Workspace;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -43,6 +47,7 @@ class McpApprovalController extends Controller
 
         $user = $this->approver($request, $link);
         $socialPost = PlanScope::posts($link)->where('ulid', $post)->with('targets.account')->firstOrFail();
+        self::notInTheClientsPlace($request, $link, $socialPost, $validated['decision']);
         $window = PlanScope::decidability($link, $socialPost);
         $state = PlanScope::state($socialPost);
         $already = ($validated['decision'] === 'approve' && $state === PlanScope::STATE_APPROVED)
@@ -95,6 +100,7 @@ class McpApprovalController extends Controller
 
         $user = $this->approver($request, $link);
         $socialPost = PlanScope::posts($link)->where('ulid', $post)->firstOrFail();
+        self::notInTheClientsPlace($request, $link, $socialPost, $validated['decision']);
 
         if (! ApprovalConfirmation::matches($user, $link, $socialPost, $validated['decision'], $validated['reason'] ?? null, $validated['confirm_token'])) {
             return response()->json([
@@ -111,6 +117,25 @@ class McpApprovalController extends Controller
             $relay,
             SendConfirmation::viaToken($request) ? 'mcp' : 'web',
         );
+    }
+
+    /**
+     * A connected app cannot say yes for the client: a post whose client
+     * approves first is not approved by its own maker through a link sent to
+     * themselves. (In the app the owner can still approve it by hand.)
+     *
+     * @throws ClientApprovalRequired
+     */
+    private static function notInTheClientsPlace(Request $request, SocialApprovalLink $link, SocialPost $post, string $decision): void
+    {
+        if ($decision !== 'approve' || ! SendConfirmation::viaToken($request)
+            || Workspace::owner($request->user())->id !== $link->user_id) {
+            return;
+        }
+        $asking = SharePlan::clientOtherThan($post->targets()->pluck('social_account_id')->all(), $link->approver_email);
+        if ($asking !== null) {
+            throw ClientApprovalRequired::decidedByOwner($asking);
+        }
     }
 
     /** The link by id (ulid) or URL; a dead link answers like /a does. */

@@ -39,7 +39,8 @@ class CapTokenSends
             throw $e;
         }
 
-        if (! $response->isSuccessful()) {
+        // Refused, or held for a client who approves first.
+        if (! $response->isSuccessful() || str_contains((string) $response->getContent(), '"client_approval":{')) {
             Cache::decrement($key);
         }
 

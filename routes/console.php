@@ -260,3 +260,6 @@ Schedule::job(new FailUnconfirmedPublishes(FailUnconfirmedPublishes::WIDE_LOOKBA
  * their media goes again as JPEG, once each. Remove after 20 Jan 2027.
  */
 Schedule::job(new RefreshTikTokPngMedia)->everyTenMinutes()->withoutOverlapping();
+
+// Scheduled posts that skip the client who approves first: counted, never changed (24 Dec 2026).
+Schedule::command('approvals:count-unasked')->dailyAt('03:10')->withoutOverlapping();

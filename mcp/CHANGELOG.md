@@ -7,6 +7,8 @@ Versions of the remote MCP server at `https://mcp.creatif.space/mcp`
 
 ## Unreleased
 
+A client who approves first (24 Dec 2026): `schedule_post` and `schedule_posts` hold a post on that client's channels until they approve, like the app, and say who it waits for (`waits_for`, with the link to share). `publish_post` and `retry_post` never send such a post without that yes: they answer who approves and what to do. `decide_approval` does not let the maker of a post approve it in the client's place.
+
 Late approvals (24 Dec 2026): `check_approval_status` marks a post that was not approved in time (`not_approved_in_time`, with the next step), and `update_post` says it can give such a post a new time.
 
 `schedule_posts` (23 Dec 2026): a batch whose request dies halfway is taken back by the API within about 15 minutes, Credits included. `batch_failed` with `details.rollback_failed` says some posts are still being taken back instead of "nothing was scheduled".

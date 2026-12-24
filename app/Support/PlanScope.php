@@ -166,7 +166,9 @@ final class PlanScope
         $held = $post->status === SocialPostStatus::Scheduled
             && in_array($post->approval, self::decidableFrom($link), true)
             // Share plan with "Ask for approval" off: the client only looks.
-            && SharePlan::asks($link);
+            && SharePlan::asks($link)
+            // Held through a connected app for one client: only they answer.
+            && SharePlan::mayAnswer($link, $post);
 
         if (! $held) {
             return ['decidable' => false, 'decidable_from' => null];

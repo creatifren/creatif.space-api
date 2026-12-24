@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { ToolError, type ErrorCode } from '../errors.js';
 import { idempotencyKey, V1Error, V1Unavailable } from '../v1.js';
 import { defineTool, describeTool, type ToolContext } from './define.js';
-import { preview, type SendPreview } from './m2.js';
-import { shapePost, type V1Post } from './shape.js';
+import { preview, waitingNote, type ClientApproval, type SendPreview } from './m2.js';
+import { displayStatus, shapePost, type V1Post } from './shape.js';
 
 /*
  * schedule_posts: up to 10 drafts scheduled together, all or none.
@@ -72,7 +72,7 @@ async function whereNow(ctx: ToolContext, posts: Item[]) {
     posts.map(async (p) => {
       try {
         const { data } = await ctx.v1.get<{ data: V1Post }>(`/social-posts/${encodeURIComponent(p.post_id)}`);
-        return { post_id: p.post_id, status: data.status, scheduled_at: data.scheduled_at };
+        return { post_id: p.post_id, status: displayStatus(data), scheduled_at: data.scheduled_at };
       } catch {
         return { post_id: p.post_id, status: 'unknown', scheduled_at: null };
       }
@@ -90,7 +90,10 @@ async function previewAll(ctx: ToolContext, posts: Item[]) {
   const previews: SendPreview[] = [];
   for (const p of posts) previews.push(await preview(ctx, p.post_id, p.scheduled_at));
 
-  const total = previews.reduce((n, p) => n + p.credits.price, 0);
+  // A post that waits for its client is paid for when it goes out, not now.
+  const now = previews.filter((p) => !p.client_approval);
+  const waiting = previews.length - now.length;
+  const total = now.reduce((n, p) => n + p.credits.price, 0);
   const last = previews.at(-1)!;
   const balance = last.credits.monthly_balance + last.credits.topup_balance;
 
@@ -111,13 +114,15 @@ async function previewAll(ctx: ToolContext, posts: Item[]) {
         scheduled_at: posts[i]!.scheduled_at,
         channels: p.targets.map((t) => ({ channel_id: t.channel_id, platform: t.platform, username: t.username, credits: t.credits })),
         credit_cost: p.credits.price,
+        ...(p.client_approval ? { waits_for: p.client_approval } : {}),
       })),
       total_credit_cost: total,
+      ...(waiting ? { waiting_for_client: waiting } : {}),
       credits_available: balance,
       ...(blocked.length ? { blocked } : {}),
       next: blocked.length
         ? 'These cannot go out yet — tell the user what is blocking them. Nothing was scheduled.'
-        : 'Nothing was scheduled. Show the user every post, its time and channels, and the total Credits. Only if they explicitly agree, call schedule_posts again with the same posts and confirm: true: all are scheduled, or none.',
+        : `Nothing was scheduled. Show the user every post, its time and channels, and the total Credits.${waiting ? ' Say which posts go to a client for approval first (waits_for): they go out only after that yes, and their Credits are charged then, not in this total.' : ''} Only if they explicitly agree, call schedule_posts again with the same posts and confirm: true: all are scheduled, or none.`,
     },
   };
 }
@@ -129,7 +134,7 @@ export const schedulePosts = defineTool({
     does: 'Schedules up to 10 DRAFTS to publish publicly on their channels, each at its own time, after the user agrees to one preview of every post, its channels and the total Credit cost. All or none: if one is refused, none stays scheduled and no Credits are kept.',
     when: 'when the user wants a set of drafts (a planned week) to go out later; for one draft use schedule_post, to send now publish_post. Two steps: call with confirm false (default) to get the preview; show it to the user, and only after they explicitly agree call again with the same posts and confirm: true.',
     example: 'schedule_posts { "posts": [{ "post_id": "01JD…", "scheduled_at": "2026-11-20T09:00:00+07:00" }, { "post_id": "01JE…", "scheduled_at": "2026-11-21T09:00:00+07:00" }] } → { confirmation_required: true, posts, total_credit_cost }; then with "confirm": true → { scheduled: [...] }, or { still_running: true, posts: [{ post_id, status, scheduled_at }] } when the batch takes longer — call the same confirm again a minute later for the final answer',
-    rules: 'The confirm schedules exactly what that preview showed. Credits are charged when they are scheduled (Monthly Credits first, then the Top-up balance; on every plan). confirm: true without a current preview of the same posts and times (shown in the last 10 minutes) returns a preview again and schedules nothing. Drafts waiting for approval cannot be scheduled here.',
+    rules: 'The confirm schedules exactly what that preview showed. Credits are charged when they are scheduled (Monthly Credits first, then the Top-up balance; on every plan). confirm: true without a current preview of the same posts and times (shown in the last 10 minutes) returns a preview again and schedules nothing. Posts on the channels of a client who approves first are held until they approve (waits_for names them) and charged when they go out. Drafts waiting for approval cannot be scheduled here.',
     errors: [
       ['preview_stale', 'nothing was scheduled: channels or Credits changed since the preview; show the user the new preview in details.preview and confirm again only if they agree'],
       ['batch_failed', 'nothing was scheduled: details.failed_post_id was refused (details.reason) and the others were taken back; fix that post or leave it out, preview again'],
@@ -168,14 +173,27 @@ export const schedulePosts = defineTool({
     try {
       const body = { posts: posts.map((p) => ({ post_id: p.post_id, scheduled_at: p.scheduled_at, confirm_token: tokens[p.post_id] })) };
       // One key per confirm: a retried request is replayed, never a second batch.
-      const { data } = await ctx.v1.post<{ data: { scheduled: V1Post[] } }>('/social-posts/send-batch', body, {
+      const { data } = await ctx.v1.post<{ data: { scheduled: V1Post[]; client_approval?: Record<string, ClientApproval>; skipped?: string[] } }>('/social-posts/send-batch', body, {
         idempotencyKey: idempotencyKey('send-batch', ctx.auth.extra.userUlid, JSON.stringify(body)),
         timeoutMs: BATCH_TIMEOUT_MS,
       });
       batchPreviews.forget(key);
+      const waits = data.client_approval ?? {};
+      const skipped = data.skipped ?? [];
+      const left = skipped.length ? { not_scheduled: skipped } : {};
+      const leftNote = skipped.length ? ` ${skipped.length} not scheduled (not_scheduled): changed or deleted by the user in the meantime; tell them.` : '';
+      if (Object.keys(waits).length) {
+        const out = data.scheduled.length - Object.keys(waits).length;
+        return {
+          scheduled: data.scheduled.map((p) => ({ ...shapePost(p), ...(waits[p.id] ? { waits_for: waits[p.id] } : {}) })),
+          ...left,
+          next_step: `${out ? `${out} ${out === 1 ? 'is' : 'are'} scheduled. ` : ''}The posts with waits_for are held for their client. ${[...new Map(Object.values(waits).map((w) => [w.client_id, waitingNote(w)])).values()].join(' ')}${leftNote}`,
+        };
+      }
       return {
         scheduled: data.scheduled.map((p) => shapePost(p)),
-        next_step: `All ${data.scheduled.length} are scheduled. Use get_post or list_posts status "scheduled" to follow delivery.`,
+        ...left,
+        next_step: `${skipped.length ? `${data.scheduled.length} scheduled.${leftNote}` : `All ${data.scheduled.length} are scheduled.`} Use get_post or list_posts status "scheduled" to follow delivery.`,
       };
     } catch (e) {
       // Too slow to answer, or this same confirm is still running: keep the preview (a repeat replays the answer).
@@ -204,6 +222,15 @@ export const schedulePosts = defineTool({
         not_enough_credits: ['insufficient_credits', 'Tell the user: top up Credits, or schedule fewer posts.'],
         not_found: ['not_found', 'Take draft ids from list_posts with status "draft", then call again.'],
       };
+      // The posts that go out by themselves are scheduled; only the client's did not make it.
+      if (code === 'hold_failed') {
+        throw new ToolError(
+          'batch_failed',
+          String(message ?? 'The posts for the client were not scheduled.'),
+          'Tell the user which posts are scheduled (details.scheduled, may be empty) and that the ones for their client are still drafts. Preview and schedule only those again.',
+          details,
+        );
+      }
       const mapped = typeof code === 'string' ? MAP[code] : undefined;
       // A post that did not come back yet: "nothing was scheduled" would be untrue. The API keeps taking it back.
       if (code === 'batch_failed' && Array.isArray(details.rollback_failed) && details.rollback_failed.length) {

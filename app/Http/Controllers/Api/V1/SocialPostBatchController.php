@@ -4,16 +4,19 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Enums\SocialPostApproval;
 use App\Enums\SocialPostStatus;
+use App\Exceptions\PublishPreflightFailed;
 use App\Http\Controllers\Controller;
 use App\Http\Middleware\CapTokenSends;
 use App\Http\Resources\SocialPostResource;
 use App\Jobs\TakeBackStalledBatch;
+use App\Models\ClientLabel;
 use App\Models\SocialPost;
 use App\Models\User;
 use App\Support\Credits;
 use App\Support\PlanQuota;
 use App\Support\ProductEvents;
 use App\Support\SendConfirmation;
+use App\Support\SharePlan;
 use App\Support\SocialPostRelay;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -31,6 +34,8 @@ use Throwable;
  *
  * `approval: client` holds that post for its client, as a single send with
  * it does: nothing goes to the relay and nothing is charged until the yes.
+ * From a connected app or API key, a post whose client approves first is
+ * held without asking (Rizal, 24 Dec 2026).
  * Those are held last, together, once every other post is handed over.
  *
  * Everything a single send checks is checked for every post first —
@@ -88,7 +93,10 @@ class SocialPostBatchController extends Controller
         // 1. Check everything before sending anything.
         $byToken = SendConfirmation::viaToken($request);
         // Held for the client: sends nothing, so it needs no preview token and no Credits yet.
-        [$held, $sending] = $items->partition(fn (array $item) => ($item['approval'] ?? null) === SocialPostApproval::Client->value);
+        // A connected app does not have to ask: a post whose client approves first waits for them (as send() does).
+        $asking = $byToken ? $posts->toBase()->map(fn (SocialPost $p) => SharePlan::askingLabel($p))->filter() : collect();
+        $asked = fn (array $item): bool => ($item['approval'] ?? null) === SocialPostApproval::Client->value;
+        [$held, $sending] = $items->partition(fn (array $item) => $asked($item) || $asking->has($item['post_id']));
         if ($held->isNotEmpty()) {
             PlanQuota::requireClientApprovals($user);
         }
@@ -102,8 +110,8 @@ class SocialPostBatchController extends Controller
                 $post->approval !== null => ['approval_required', 'This draft is waiting for approval; it cannot be scheduled until it is approved.'],
                 $holds && ! $post->targets()->exists() => ['no_account', 'Pick at least one account for this post first.'],
                 $holds && trim((string) $post->caption) === '' && ($post->media ?? []) === [] => ['empty', 'Write a caption or add a photo or video first.'],
-                ! $holds && $byToken && empty($item['confirm_token']) => ['confirm_token_required', 'Bring the confirm_token from GET /social-posts/{post}/send-preview.'],
-                ! $holds && $byToken && ! SendConfirmation::matches($user, $post, (string) $item['confirm_token']) => ['preview_stale', 'The preview is out of date (channels or Credits changed, or 10 minutes passed).'],
+                ! $asked($item) && $byToken && empty($item['confirm_token']) => ['confirm_token_required', 'Bring the confirm_token from GET /social-posts/{post}/send-preview.'],
+                ! $asked($item) && $byToken && ! SendConfirmation::matches($user, $post, (string) $item['confirm_token']) => ['preview_stale', 'The preview is out of date (channels or Credits changed, or 10 minutes passed).'],
                 default => null,
             };
             if ($why !== null) {
@@ -114,6 +122,14 @@ class SocialPostBatchController extends Controller
             PlanQuota::requireScheduleWindow($user, $at, "posts.{$i}.scheduled_at");
             // Past the relay's horizon is fine: held here, sent when close enough.
             SocialPostRelay::ensureUsable($post);
+            // What a network would refuse is said now, not after the client's yes.
+            if ($asking->has($post->ulid)) {
+                try {
+                    $relay->preflight($post);
+                } catch (PublishPreflightFailed $e) {
+                    $refused[] = ['post_id' => $post->ulid, 'code' => PublishPreflightFailed::CODE, 'message' => $e->getMessage()];
+                }
+            }
         }
         if ($refused !== []) {
             $stale = collect($refused)->every(fn ($r) => $r['code'] === 'preview_stale');
@@ -141,6 +157,9 @@ class SocialPostBatchController extends Controller
                 'available' => Credits::total($user),
             ]);
         }
+
+        // The clients are emailed about posts on their plan's link: there is one from now on.
+        $links = $asking->unique('id')->mapWithKeys(fn (ClientLabel $l) => [$l->id => SharePlan::linkFor($l)]);
 
         if ($byToken && $sending->isNotEmpty()) {
             CapTokenSends::reserve($user, $sending->count());
@@ -224,7 +243,7 @@ class SocialPostBatchController extends Controller
         $gone = [];
         $waiting = [];
         try {
-            DB::transaction(function () use ($held, $posts, &$waiting, &$gone): void {
+            DB::transaction(function () use ($held, $posts, $asking, &$waiting, &$gone): void {
                 $waiting = $gone = [];
                 foreach ($held as $item) {
                     // Read again: sending the others can take minutes, and the owner may have sent or deleted this one.
@@ -240,6 +259,8 @@ class SocialPostBatchController extends Controller
                         'approval' => SocialPostApproval::Client,
                         'status' => SocialPostStatus::Scheduled,
                         'client_platform' => ProductEvents::platform() ?? $post->client_platform,
+                        // Only this client answers it, on any link (SharePlan::mayAnswer).
+                        'raw_payload' => $asking->has($post->ulid) ? SharePlan::waitsFor($asking[$post->ulid]) : null,
                     ]);
                     $waiting[] = $post;
                 }
@@ -259,6 +280,9 @@ class SocialPostBatchController extends Controller
             'scheduled' => collect($sent)->map(fn (SocialPost $p) => new SocialPostResource($p->fresh()->load('targets.account')))->all(),
             // Changed or deleted by the owner while the others were sent: left as they are.
             ...($gone === [] ? [] : ['skipped' => $gone]),
+            // Waiting for a client who approves first, by post.
+            ...($asking->isEmpty() ? [] : ['client_approval' => $asking->except($gone)
+                ->map(fn (ClientLabel $l) => SharePlan::approvalInfo($l, $links[$l->id]))->all()]),
         ]]);
     }
 

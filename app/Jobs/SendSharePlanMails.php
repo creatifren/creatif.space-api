@@ -261,8 +261,9 @@ class SendSharePlanMails implements ShouldQueue
             ->whereNotNull('social_posts.scheduled_at')
             ->where('social_posts.scheduled_at', '>', UtcDateTime::bind(now()))
             ->orderBy('social_posts.scheduled_at')
-            ->get(['social_posts.id', 'social_posts.ulid', 'social_posts.caption', 'social_posts.scheduled_at', 'social_posts.created_at']);
+            ->get(['social_posts.id', 'social_posts.ulid', 'social_posts.caption', 'social_posts.scheduled_at', 'social_posts.created_at', 'social_posts.raw_payload']);
 
-        return $posts;
+        // Held for another client on the same post: not theirs to answer.
+        return $posts->filter(fn (SocialPost $p) => SharePlan::mayAnswer($link, $p))->values();
     }
 }

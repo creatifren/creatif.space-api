@@ -13,8 +13,8 @@ use Illuminate\Http\Request;
  *
  * GET /social-posts/{post}/send-preview hands one out; a send made with a
  * bearer token (connected app or API key) must bring it back. It is an
- * HMAC (app key) over the user, the post, its destinations (target ids)
- * and the Credit price, valid ten minutes: if any of those moved since the
+ * HMAC (app key) over the user, the post, its destinations (target ids),
+ * the Credit price and the client who approves first, valid ten minutes: if any of those moved since the
  * user saw the preview, the send is refused as preview_stale (409) and the
  * user has to see the new numbers first. The app, signed in with the
  * session cookie, never needs one.
@@ -82,6 +82,7 @@ final class SendConfirmation
     private static function claims(User $user, SocialPost $post, string $kind): array
     {
         $priced = self::priced($post, $kind);
+        $asking = $kind === self::SEND ? SharePlan::askingLabel($post) : null;
 
         return [
             'u' => $user->id,
@@ -90,6 +91,9 @@ final class SendConfirmation
             'c' => (int) array_sum(array_column($priced, 'credits')),
             // Send tokens keep their old shape.
             ...($kind === self::RETRY ? ['k' => self::RETRY] : []),
+            // Who approves first, when a client does: if that changed since the
+            // preview, the user sees a new one before anything goes out or waits.
+            ...($asking === null ? [] : ['a' => $asking->ulid.':'.$asking->approver_email]),
         ];
     }
 
