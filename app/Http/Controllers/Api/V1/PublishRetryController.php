@@ -103,7 +103,6 @@ class PublishRetryController extends Controller
             if (SocialPostRelay::failedTargets($socialPost)->isEmpty()) {
                 throw PostNotRetryable::notFailed();
             }
-            self::requireClientYes($socialPost, SocialPostRelay::failedTargets($socialPost));
             if (! SendConfirmation::matches($request->user(), $socialPost, $validated['confirm_token'], SendConfirmation::RETRY)) {
                 return response()->json([
                     'message' => 'The preview is out of date (destinations or Credits changed, or 10 minutes passed). Show the user a new preview and confirm again.',
@@ -112,6 +111,7 @@ class PublishRetryController extends Controller
             }
         }
 
+        self::requireClientYes($socialPost, SocialPostRelay::failedTargets($socialPost));
         $retried = $relay->retryFailed($socialPost);
 
         return (new SocialPostResource($socialPost->fresh()->load('targets.account')))
