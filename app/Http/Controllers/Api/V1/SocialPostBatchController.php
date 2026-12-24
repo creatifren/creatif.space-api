@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Enums\SocialPostApproval;
 use App\Enums\SocialPostStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Middleware\CapTokenSends;
@@ -11,11 +12,13 @@ use App\Models\SocialPost;
 use App\Models\User;
 use App\Support\Credits;
 use App\Support\PlanQuota;
+use App\Support\ProductEvents;
 use App\Support\SendConfirmation;
 use App\Support\SocialPostRelay;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -24,7 +27,11 @@ use Throwable;
 /**
  * Schedule up to 10 drafts at once, all or none (MCP schedule_posts).
  *
- *   POST /social-posts/send-batch {posts: [{post_id, scheduled_at, confirm_token?}]}
+ *   POST /social-posts/send-batch {posts: [{post_id, scheduled_at, confirm_token?, approval?}]}
+ *
+ * `approval: client` holds that post for its client, as a single send with
+ * it does: nothing goes to the relay and nothing is charged until the yes.
+ * Those are held last, together, once every other post is handed over.
  *
  * Everything a single send checks is checked for every post first —
  * draft, not waiting for approval, each preview's confirm_token (from a
@@ -60,10 +67,11 @@ class SocialPostBatchController extends Controller
             'posts.*.post_id' => ['required', 'string', 'max:26', 'distinct'],
             'posts.*.scheduled_at' => ['required', 'date', 'after:now'],
             'posts.*.confirm_token' => ['sometimes', 'nullable', 'string', 'max:1024'],
+            'posts.*.approval' => ['sometimes', 'nullable', 'in:'.SocialPostApproval::Client->value],
         ]);
         /** @var User $user */
         $user = $request->user();
-        /** @var list<array{post_id: string, scheduled_at: string, confirm_token?: string|null}> $rows */
+        /** @var list<array{post_id: string, scheduled_at: string, confirm_token?: string|null, approval?: string|null}> $rows */
         $rows = array_values($validated['posts']);
         $items = collect($rows);
 
@@ -79,15 +87,23 @@ class SocialPostBatchController extends Controller
 
         // 1. Check everything before sending anything.
         $byToken = SendConfirmation::viaToken($request);
+        // Held for the client: sends nothing, so it needs no preview token and no Credits yet.
+        [$held, $sending] = $items->partition(fn (array $item) => ($item['approval'] ?? null) === SocialPostApproval::Client->value);
+        if ($held->isNotEmpty()) {
+            PlanQuota::requireClientApprovals($user);
+        }
         $refused = [];
         foreach ($items as $i => $item) {
             $post = $posts[$item['post_id']];
             $at = Carbon::parse($item['scheduled_at'])->setTimezone((string) config('app.timezone'));
+            $holds = $held->has($i);
             $why = match (true) {
                 $post->status !== SocialPostStatus::Draft => ['not_draft', 'Only a draft can be scheduled from here.'],
                 $post->approval !== null => ['approval_required', 'This draft is waiting for approval; it cannot be scheduled until it is approved.'],
-                $byToken && empty($item['confirm_token']) => ['confirm_token_required', 'Bring the confirm_token from GET /social-posts/{post}/send-preview.'],
-                $byToken && ! SendConfirmation::matches($user, $post, (string) $item['confirm_token']) => ['preview_stale', 'The preview is out of date (channels or Credits changed, or 10 minutes passed).'],
+                $holds && ! $post->targets()->exists() => ['no_account', 'Pick at least one account for this post first.'],
+                $holds && trim((string) $post->caption) === '' && ($post->media ?? []) === [] => ['empty', 'Write a caption or add a photo or video first.'],
+                ! $holds && $byToken && empty($item['confirm_token']) => ['confirm_token_required', 'Bring the confirm_token from GET /social-posts/{post}/send-preview.'],
+                ! $holds && $byToken && ! SendConfirmation::matches($user, $post, (string) $item['confirm_token']) => ['preview_stale', 'The preview is out of date (channels or Credits changed, or 10 minutes passed).'],
                 default => null,
             };
             if ($why !== null) {
@@ -112,7 +128,7 @@ class SocialPostBatchController extends Controller
         PlanQuota::requireQueueRoom($user, $items->count(), 'posts');
 
         // The whole batch's price against the balance, before the first charge.
-        $destinations = $items->flatMap(function (array $item) use ($posts) {
+        $destinations = $sending->flatMap(function (array $item) use ($posts) {
             $post = $posts[$item['post_id']];
 
             return collect(SendConfirmation::priced($post))
@@ -126,8 +142,8 @@ class SocialPostBatchController extends Controller
             ]);
         }
 
-        if ($byToken) {
-            CapTokenSends::reserve($user, $items->count());
+        if ($byToken && $sending->isNotEmpty()) {
+            CapTokenSends::reserve($user, $sending->count());
         }
 
         // Finish (or roll back) the whole batch, whoever is still listening.
@@ -135,17 +151,19 @@ class SocialPostBatchController extends Controller
         set_time_limit(300);
 
         // 2. Send one by one; on a refusal, take back the ones already sent.
-        $was = $posts->map(fn (SocialPost $p) => $p->scheduled_at);
+        $was = $posts->toBase()->only($sending->pluck('post_id')->all())->map(fn (SocialPost $p) => $p->scheduled_at);
         $sent = [];
         // Recorded and queued before the first send, so nothing that happens
         // to this request can leave half a batch behind.
         $batch = (string) Str::ulid();
         $wasAt = $was->map(fn ($at) => $at?->getTimestamp())->all();
-        $slots = $items->mapWithKeys(fn (array $item) => [$item['post_id'] => Carbon::parse($item['scheduled_at'])->getTimestamp()])->all();
-        TakeBackStalledBatch::open($batch, $wasAt, $slots);
-        TakeBackStalledBatch::dispatch($batch, $user->id)->delay(now()->addSeconds(TakeBackStalledBatch::LOOK_AFTER_SECONDS));
+        $slots = $sending->mapWithKeys(fn (array $item) => [$item['post_id'] => Carbon::parse($item['scheduled_at'])->getTimestamp()])->all();
+        if ($sending->isNotEmpty()) {
+            TakeBackStalledBatch::open($batch, $wasAt, $slots);
+            TakeBackStalledBatch::dispatch($batch, $user->id)->delay(now()->addSeconds(TakeBackStalledBatch::LOOK_AFTER_SECONDS));
+        }
         $began = microtime(true);
-        foreach ($items as $item) {
+        foreach ($sending as $item) {
             $post = $posts[$item['post_id']];
             try {
                 if (microtime(true) - $began > self::MAX_SECONDS) {
@@ -175,7 +193,7 @@ class SocialPostBatchController extends Controller
                         $wasAt, $slots);
                 }
                 if ($byToken) {
-                    CapTokenSends::release($user, $items->count());
+                    CapTokenSends::release($user, $sending->count());
                 }
                 Log::warning('social.batch_rolled_back', ['user' => $user->id, 'failed' => $post->ulid, 'error' => $e->getMessage(), 'stuck' => $stuck, 'kept' => $kept]);
 
@@ -195,12 +213,31 @@ class SocialPostBatchController extends Controller
             }
         }
 
-        if (! TakeBackStalledBatch::settle($batch)) {
+        if ($sending->isNotEmpty() && ! TakeBackStalledBatch::settle($batch)) {
             // The job gave this request up a moment ago and is taking the posts back.
             return self::refuse('batch_failed', 'This took too long, so the batch is being taken back. Check these posts in a few minutes before you schedule again.', 409, [
                 'failed_post_id' => null, 'reason' => self::TAKEN_BACK, 'rolled_back' => [], 'rollback_failed' => collect($sent)->map(fn (SocialPost $p) => $p->ulid)->all(),
             ]);
         }
+
+        // 3. The rest waits for its client: all of them, or none.
+        DB::transaction(function () use ($held, $posts, &$sent): void {
+            foreach ($held as $item) {
+                // Read again: sending the others can take minutes, and the owner may have sent or deleted this one.
+                $post = SocialPost::query()->whereKey($posts[$item['post_id']]->id)
+                    ->where('status', SocialPostStatus::Draft->value)->whereNull('approval')->lockForUpdate()->first();
+                if ($post === null) {
+                    continue;
+                }
+                $post->update([
+                    'scheduled_at' => Carbon::parse($item['scheduled_at'])->setTimezone((string) config('app.timezone')),
+                    'approval' => SocialPostApproval::Client,
+                    'status' => SocialPostStatus::Scheduled,
+                    'client_platform' => ProductEvents::platform() ?? $post->client_platform,
+                ]);
+                $sent[] = $post;
+            }
+        });
 
         return response()->json(['data' => [
             'scheduled' => collect($sent)->map(fn (SocialPost $p) => new SocialPostResource($p->fresh()->load('targets.account')))->all(),
