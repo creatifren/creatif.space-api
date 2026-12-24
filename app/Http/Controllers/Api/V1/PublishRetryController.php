@@ -44,7 +44,7 @@ class PublishRetryController extends Controller
 
         $blocked = null;
         try {
-            self::requireClientYes($request, $socialPost, $failed);
+            self::requireClientYes($socialPost, $failed);
             SocialPostRelay::requireRetryable($socialPost, $failed);
         } catch (PostNotRetryable $e) {
             $blocked = ['code' => $e->errorCode, 'message' => $e->getMessage()];
@@ -103,7 +103,7 @@ class PublishRetryController extends Controller
             if (SocialPostRelay::failedTargets($socialPost)->isEmpty()) {
                 throw PostNotRetryable::notFailed();
             }
-            self::requireClientYes($request, $socialPost, SocialPostRelay::failedTargets($socialPost));
+            self::requireClientYes($socialPost, SocialPostRelay::failedTargets($socialPost));
             if (! SendConfirmation::matches($request->user(), $socialPost, $validated['confirm_token'], SendConfirmation::RETRY)) {
                 return response()->json([
                     'message' => 'The preview is out of date (destinations or Credits changed, or 10 minutes passed). Show the user a new preview and confirm again.',
@@ -120,16 +120,16 @@ class PublishRetryController extends Controller
     }
 
     /**
-     * Through a connected app or API key, a post whose client approves first
-     * goes out again only if somebody approved it before it failed.
+     * A post whose client approves first goes out again only if somebody
+     * approved it before it failed (in the app too, Rizal 25 Dec 2026).
      *
      * @param  Collection<int, SocialPostTarget>  $failed
      *
      * @throws ClientApprovalRequired
      */
-    private static function requireClientYes(Request $request, SocialPost $post, Collection $failed): void
+    private static function requireClientYes(SocialPost $post, Collection $failed): void
     {
-        if ($failed->isEmpty() || $post->approval === SocialPostApproval::Approved || ! SendConfirmation::viaToken($request)) {
+        if ($failed->isEmpty() || $post->approval === SocialPostApproval::Approved) {
             return;
         }
         // Only the channels that go again count.
