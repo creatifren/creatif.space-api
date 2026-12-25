@@ -94,7 +94,7 @@ describe('daily ops mail', function () {
         Notification::assertNothingSent();
     });
 
-    it('mails halo@creatif.space the last 24h of failed jobs and publishes, grouped, without user data', function () {
+    it('mails the owner the last 24h of failed jobs and publishes, grouped, without user data', function () {
         Notification::fake();
         $user = User::factory()->create(['email' => 'owner.private@example.com']);
         $post = SocialPost::factory()->for($user)->create(['caption' => 'Private caption']);
@@ -116,7 +116,7 @@ describe('daily ops mail', function () {
             $mail = $n->toMail($to);
             $text = $mail->subject.' '.implode(' ', $mail->introLines);
 
-            return $to->routes['mail'] === 'halo@creatif.space'
+            return $to->routes['mail'] === 'creatifren@gmail.com'
                 && $n->failedJobs === 2
                 && $n->jobsByClass === ['App\\Jobs\\SyncInbox' => 2]
                 && $n->failedPublishes === 2

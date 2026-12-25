@@ -182,7 +182,9 @@ return [
     // Ops: the daily failed-jobs / failed-publishes mail, and the token an
     // external uptime monitor sends to GET /api/v1/health/deep (empty = off).
     'ops' => [
-        'alert_email' => env('OPS_ALERT_EMAIL', 'halo@creatif.space'),
+        // Rizal, 25 Dec 2026. Its own key: a server that still has the old
+        // OPS_ALERT_EMAIL (halo@, bounces since 12 Nov) must not win.
+        'alert_email' => env('OPS_REPORT_EMAIL', 'creatifren@gmail.com'),
         'health_token' => env('HEALTH_TOKEN', ''),
         // Oldest waiting job older than this (seconds) = queue check fails.
         'queue_max_lag' => (int) env('HEALTH_QUEUE_MAX_LAG', 600),

@@ -36,7 +36,7 @@ it('mails once at 80, not again while it stays there', function () {
     Notification::assertSentOnDemand(OpsAccountsAlert::class, function (OpsAccountsAlert $n, array $channels, AnonymousNotifiable $to) {
         $mail = $n->toMail($to);
 
-        return $to->routes['mail'] === 'halo@creatif.space'
+        return $to->routes['mail'] === 'creatifren@gmail.com'
             && $n->count === 80 && $n->step === 80
             && ! str_contains($mail->subject.' '.implode(' ', $mail->introLines), 'owner.private');
     });

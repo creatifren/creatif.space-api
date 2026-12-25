@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\Schema;
 
 /**
  * Daily: failed queue jobs and failed publishes in the last 24 hours, mailed
- * to services.ops.alert_email (halo@creatif.space) — only when either count
+ * to services.ops.alert_email — only when either count
  * is above zero. A quiet day sends nothing.
  */
 class OpsDailyDigestCommand extends Command
