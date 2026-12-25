@@ -4,13 +4,17 @@ namespace App\Providers;
 
 use App\Contracts\SocialProvider;
 use App\Mcp\McpTokenResolver;
-use App\OAuth\OAuthRateLimits;
 use App\Models\User;
+use App\OAuth\OAuthRateLimits;
 use App\Services\ErrorTracking;
+use App\Support\ClientBadges;
 use App\Support\Insight\InsightCache;
+use App\Support\JobWatch;
+use App\Support\PostSpaces;
 use App\Support\SocialProviders;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Notifications\ResetPassword;
+use Illuminate\Console\Events\ScheduledTaskFinished;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Queue\Events\JobFailed;
@@ -19,6 +23,7 @@ use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Facades\Vite;
@@ -50,8 +55,8 @@ class AppServiceProvider extends ServiceProvider
     {
         // Per-request memo of client labels per account (v7): never carried into the next request.
         $this->app->terminating(function (): void {
-            \App\Support\ClientBadges::flush();
-            \App\Support\PostSpaces::flush();
+            ClientBadges::flush();
+            PostSpaces::flush();
         });
         Date::use(CarbonImmutable::class);
         OAuthRateLimits::register();
@@ -82,6 +87,14 @@ class AppServiceProvider extends ServiceProvider
         Queue::looping(fn () => ErrorTracking::jobFinished());
         Queue::failing(function (JobFailed $event): void {
             ErrorTracking::report($event->exception, ['job' => $event->job->resolveName()]);
+        });
+
+        // When each scheduled job last finished well (ops:jobs-watch).
+        Event::listen(fn (ScheduledTaskFinished $event) => JobWatch::ran($event->task));
+        Queue::after(function (JobProcessed $event): void {
+            if (! $event->job->hasFailed()) {
+                JobWatch::processed($event->job->resolveName());
+            }
         });
     }
 
