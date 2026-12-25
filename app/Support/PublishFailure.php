@@ -134,6 +134,11 @@ final class PublishFailure
      */
     public static function detail(?string $raw): ?string
     {
+        // A code, not words: reason() says it in full (TIKTOK_FORMAT).
+        if (str_contains((string) $raw, self::TIKTOK_FORMAT)) {
+            return null;
+        }
+
         $text = trim((string) preg_replace(['/\[[^\]]*\]/', '/\s+/'], ['', ' '], (string) $raw));
 
         return $text === '' || $text === 'the platform refused it' ? null : Str::limit($text, 200);
@@ -150,6 +155,9 @@ final class PublishFailure
         return in_array($reasonCode, self::WITH_DETAIL, true) ? self::detail($raw) : null;
     }
 
+    /** TikTok's code for a photo or video in a format it does not take. */
+    private const TIKTOK_FORMAT = 'file_format_check_failed';
+
     /** Whether waiting and trying again can fix it. */
     public static function retryable(string $reasonCode): bool
     {
@@ -159,6 +167,11 @@ final class PublishFailure
     public static function reason(string $code, ?string $network, ?string $raw = null): string
     {
         $n = self::networkName($network);
+
+        if (str_contains((string) $raw, self::TIKTOK_FORMAT)) {
+            return "{$n} refused the file format. It takes JPG or WebP photos (not PNG or GIF) and MP4 or MOV videos. If your photo is a PNG, send it again: we now turn PNG into JPG for {$n}. Anything else: save it as JPG or MP4 and add it again.";
+        }
+
         $detail = in_array($code, self::WITH_DETAIL, true) ? self::detail($raw) : null;
 
         if ($detail !== null) {
