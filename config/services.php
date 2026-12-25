@@ -188,6 +188,12 @@ return [
         'queue_max_lag' => (int) env('HEALTH_QUEUE_MAX_LAG', 600),
     ],
 
+    // The two reminder emails for new accounts (App\Support\Onboarding). OFF until
+    // Rizal has approved the texts. The welcome email is not behind this.
+    'onboarding' => [
+        'reminders' => (bool) env('ONBOARDING_REMINDERS', false),
+    ],
+
     // Where Enterprise "Contact sales" requests are emailed.
     'enterprise' => [
         'contact_email' => env('ENTERPRISE_CONTACT_EMAIL', 'halo@creatif.space'),

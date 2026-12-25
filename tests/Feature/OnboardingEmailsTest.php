@@ -3,11 +3,15 @@
 use App\Enums\UserStatus;
 use App\Jobs\SendConnectNudges;
 use App\Models\SocialAccount;
+use App\Models\SocialPost;
 use App\Models\User;
+use App\Notifications\ApprovalMailFooter;
 use App\Notifications\ConnectChannelNudge;
+use App\Notifications\FirstPostNudge;
 use App\Notifications\WelcomeEmail;
 use App\Support\Onboarding;
-use Illuminate\Support\Carbon;
+use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\URL;
 use Laravel\Socialite\Facades\Socialite;
@@ -22,7 +26,7 @@ use Laravel\Socialite\Two\User as GoogleUser;
  */
 
 beforeEach(function () {
-    config(['app.frontend_url' => 'https://app.creatif.space', 'app.name' => 'Creatif Space']);
+    config(['app.frontend_url' => 'https://app.creatif.space', 'app.name' => 'Creatif Space', 'services.onboarding.reminders' => true]);
     Notification::fake();
 });
 
@@ -185,9 +189,9 @@ describe('day-2 connect nudge', function () {
         $html = (string) $mail->render();
         $text = obText($html);
 
-        expect($mail->subject)->toBe('Connect your first channel')
+        expect($mail->subject)->toBe('Connect your first account')
             ->and($html)->toContain('href="https://app.creatif.space/post/channels"')
-            ->toContain('href="https://app.creatif.space/connect/claude"')
+            ->toContain('href="https://app.creatif.space/settings?section=notifications"')
             ->toContain('class="approval-slogan"')
             ->not->toContain('class="approval-link"')
             ->and($text)->toContain('Settings → Notifications → Product news');
@@ -197,16 +201,82 @@ describe('day-2 connect nudge', function () {
         }
     });
 
-    it('is no longer scheduled (v10.8: no connect-channel email)', function () {
-        $events = collect(app(\Illuminate\Console\Scheduling\Schedule::class)->events())
+    it('goes to an account that only has sample accounts', function () {
+        $user = obCreator(25);
+        SocialAccount::factory()->for($user)->create(['is_demo' => true, 'provider_account_id' => SocialAccount::SAMPLE_PREFIX.'x']);
+
+        (new SendConnectNudges)->handle();
+
+        Notification::assertSentToTimes($user, ConnectChannelNudge::class, 1);
+    });
+
+    it('is off by default: not scheduled, and the job sends nothing', function () {
+        $events = collect(app(Schedule::class)->events())
             ->filter(fn ($e) => str_contains((string) $e->description, SendConnectNudges::class));
 
         expect($events)->toHaveCount(0);
+
+        config(['services.onboarding.reminders' => false]);
+        obCreator(25);
+        SocialAccount::factory()->for(obCreator(100))->create();
+        (new SendConnectNudges)->handle();
+        Notification::assertNothingSent();
+    });
+});
+
+describe('day-4 first post email', function () {
+    it('goes once, to who connected an account and never scheduled anything', function () {
+        $due = obCreator(100);
+        SocialAccount::factory()->for($due)->create();
+        SocialPost::factory()->for($due)->create(['status' => 'draft']);
+        SocialPost::factory()->for($due)->create(['status' => 'published', 'is_demo' => true]);
+
+        (new SendConnectNudges)->handle();
+        (new SendConnectNudges)->handle();
+
+        Notification::assertSentToTimes($due, FirstPostNudge::class, 1);
+        Notification::assertNotSentTo($due, ConnectChannelNudge::class);
+        expect($due->fresh()->first_post_nudge_sent_at)->not->toBeNull();
+    });
+
+    it('skips everyone it should', function () {
+        $with = function (User $u, array $post = []): User {
+            SocialAccount::factory()->for($u)->create();
+            if ($post !== []) {
+                SocialPost::factory()->for($u)->create($post);
+            }
+
+            return $u;
+        };
+        $optedOut = $with(obCreator(100));
+        $optedOut->notificationPreferences()->create(['type' => 'product.news', 'email_enabled' => false, 'bell_enabled' => true]);
+        $sampleOnly = obCreator(100);
+        SocialAccount::factory()->for($sampleOnly)->create(['is_demo' => true, 'provider_account_id' => SocialAccount::SAMPLE_PREFIX.'x']);
+        $users = [
+            $with(obCreator(95)), $with(obCreator(170)), $with(obCreator(100, ['welcome_sent_at' => null])),
+            $with(obCreator(100), ['status' => 'scheduled']), $with(obCreator(100), ['status' => 'published']),
+            $with(obCreator(100, ['is_staff' => true])), $with(obCreator(100, ['status' => UserStatus::Suspended])),
+            $optedOut, $sampleOnly, obCreator(100),
+        ];
+
+        (new SendConnectNudges)->handle();
+
+        foreach ($users as $user) {
+            Notification::assertNotSentTo($user, FirstPostNudge::class);
+        }
+    });
+
+    it('says one next step, how to get a client’s yes, and where to turn it off', function () {
+        $html = (string) (new FirstPostNudge)->toMail(User::factory()->make(['name' => 'Rani']))->render();
+
+        expect($html)->toContain('href="https://app.creatif.space/compose"')
+            ->toContain('href="https://app.creatif.space/settings?section=notifications"')
+            ->and(obText($html))->toContain('Ask for approval')->not->toContain('Outstand');
     });
 });
 
 it('keeps the approval emails\' footer link (the slogan-only footer is the onboarding emails\' alone)', function () {
-    $mail = \App\Notifications\ApprovalMailFooter::on(new \Illuminate\Notifications\Messages\MailMessage);
+    $mail = ApprovalMailFooter::on(new MailMessage);
     $html = (string) $mail->line('x')->render();
 
     expect($html)->toContain('class="approval-link"')

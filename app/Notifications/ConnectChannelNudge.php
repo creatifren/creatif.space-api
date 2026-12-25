@@ -31,11 +31,12 @@ class ConnectChannelNudge extends Notification implements ShouldQueue
         $app = rtrim((string) config('app.frontend_url'), '/');
 
         return ApprovalMailFooter::sloganOnly((new MailMessage)
-            ->subject('Connect your first channel')
+            ->subject('Connect your first account')
             ->greeting('Hi '.$notifiable->name.',')
-            ->line('Your account has no channel connected yet. A channel is the social account your posts go out to: nothing can be scheduled or published until one is connected.')
-            ->action('Connect your first channel', $app.'/post/channels')
-            ->line('Rather work from a chat? [Connect to Claude]('.$app.'/connect/claude) and ask it to draft your first post.')
-            ->line('You can turn these emails off in Settings → Notifications → Product news.'));
+            ->line('No social account is connected yet, so nothing can be scheduled or published. Connect one, and your own profile takes the place of the sample data.')
+            ->action('Connect an account', $app.'/post/channels')
+            ->line('Instagram, TikTok, LinkedIn and six more networks work. You can also write drafts first and connect later.')
+            ->line('Stuck on a step? Reply to this email and a person will answer.')
+            ->line('You can turn these emails off in [Settings → Notifications → Product news]('.$app.'/settings?section=notifications).'));
     }
 }

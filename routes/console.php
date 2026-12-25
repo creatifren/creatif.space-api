@@ -2,14 +2,13 @@
 
 use App\Jobs\AggregateSpaceStats;
 use App\Jobs\ApplyMediaRetention;
-use App\Jobs\ExpireUnapprovedPosts;
-use App\Jobs\SendSharePlanMails;
 use App\Jobs\BackfillFileChecksums;
 use App\Jobs\ExpireSubscriptions;
+use App\Jobs\ExpireUnapprovedPosts;
 use App\Jobs\FailUnconfirmedPublishes;
 use App\Jobs\NotifyKeptFilesDowngrade;
-use App\Jobs\NotifyPostsBeyondPlan;
 use App\Jobs\NotifyMissedPosts;
+use App\Jobs\NotifyPostsBeyondPlan;
 use App\Jobs\PruneAccountExports;
 use App\Jobs\PruneActivityLog;
 use App\Jobs\PruneInsightReports;
@@ -24,8 +23,10 @@ use App\Jobs\RenewMonthlyCredits;
 use App\Jobs\RetryRateLimitedPublishes;
 use App\Jobs\SendApprovedHeldPosts;
 use App\Jobs\SendClientReports;
+use App\Jobs\SendConnectNudges;
 use App\Jobs\SendContentPlanReminders;
 use App\Jobs\SendMonthlyInsightReports;
+use App\Jobs\SendSharePlanMails;
 use App\Jobs\SnapshotFollowerCounts;
 use App\Jobs\SyncInboxes;
 use App\Jobs\VerifyChannels;
@@ -242,6 +243,11 @@ Schedule::job(new PruneAccountExports)->hourly();
 // v10.8 (Rizal 21 Nov 2026): email only what needs action — the weekly
 // digest (SendWeeklyDigests) and the day-2 "connect your first channel"
 // email (SendConnectNudges) are no longer scheduled. Today shows both.
+// 25 Dec 2026: the reminders for new accounts can come back, day 1 and day 4,
+// but only when ONBOARDING_REMINDERS is on (off by default).
+if (config('services.onboarding.reminders')) {
+    Schedule::job(new SendConnectNudges)->hourlyAt(25)->withoutOverlapping();
+}
 
 // A scheduled post whose time passed 30 minutes ago and has not gone out:
 // one "Post missed" email per post, on the publish_failed switch.
