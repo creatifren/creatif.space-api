@@ -140,7 +140,7 @@ final class PublishPreflight
 
             return 'TikTok takes JPG or WebP photos only. Image '.($i + 1).' is a '.strtoupper($ext)
                 .($ext === 'png' && $tooLarge ? ' too large for us to turn into a JPG' : '')
-                .'. Save it as JPG and add it again, or take TikTok off this post.';
+                .'. Save it as JPG and add it again, or post to TikTok separately.';
         }
 
         return null;

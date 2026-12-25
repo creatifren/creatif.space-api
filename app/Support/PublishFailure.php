@@ -135,7 +135,7 @@ final class PublishFailure
     public static function detail(?string $raw): ?string
     {
         // A code, not words: reason() says it in full (TIKTOK_FORMAT).
-        if (str_contains((string) $raw, self::TIKTOK_FORMAT)) {
+        if (self::isTikTokFormat($raw)) {
             return null;
         }
 
@@ -158,6 +158,11 @@ final class PublishFailure
     /** TikTok's code for a photo or video in a format it does not take. */
     private const TIKTOK_FORMAT = 'file_format_check_failed';
 
+    public static function isTikTokFormat(?string $raw): bool
+    {
+        return str_contains((string) $raw, self::TIKTOK_FORMAT);
+    }
+
     /** Whether waiting and trying again can fix it. */
     public static function retryable(string $reasonCode): bool
     {
@@ -168,8 +173,8 @@ final class PublishFailure
     {
         $n = self::networkName($network);
 
-        if (str_contains((string) $raw, self::TIKTOK_FORMAT)) {
-            return "{$n} refused the file format. It takes JPG or WebP photos (not PNG or GIF) and MP4 or MOV videos. If your photo is a PNG, send it again: we now turn PNG into JPG for {$n}. Anything else: save it as JPG or MP4 and add it again.";
+        if (self::isTikTokFormat($raw)) {
+            return "{$n} refused the file format. It takes JPG or WebP photos (not PNG or GIF) and MP4 or MOV videos. If your photo is a PNG, send it again: we turn PNG into JPG for {$n}. If that fails, or it is another format, save it as JPG or MP4 and add it again.";
         }
 
         $detail = in_array($code, self::WITH_DETAIL, true) ? self::detail($raw) : null;

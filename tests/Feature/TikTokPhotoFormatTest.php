@@ -1,7 +1,9 @@
 <?php
 
+use App\Http\Controllers\Api\V1\PublicApprovalController;
 use App\Models\File;
 use App\Models\SocialAccount;
+use App\Models\SocialPost;
 use App\Models\Subscription;
 use App\Models\User;
 use App\Support\Credits;
@@ -46,7 +48,7 @@ it('stops a GIF before it is sent to TikTok, and says which image', function () 
 
     expect($problems)->toHaveCount(1)
         ->and($problems[0]['code'])->toBe('media_spec')
-        ->and($problems[0]['reason'])->toBe('TikTok takes JPG or WebP photos only. Image 2 is a GIF. Save it as JPG and add it again, or take TikTok off this post.');
+        ->and($problems[0]['reason'])->toBe('TikTok takes JPG or WebP photos only. Image 2 is a GIF. Save it as JPG and add it again, or post to TikTok separately.');
 });
 
 it('stops a PNG we cannot turn into a JPG: from outside the library, or too large', function () {
@@ -70,7 +72,8 @@ it('names PNG when TikTok refuses the format, without the raw code', function ()
         ->and($r['reason'])->toContain('JPG or WebP photos (not PNG or GIF)')
         ->and($r['reason'])->toContain('send it again')
         ->and($r['reason'])->not->toContain('file_format_check_failed')
-        ->and(PublishFailure::shownDetail('media_spec', 'TikTok publish failed: file_format_check_failed'))->toBeNull();
+        ->and(PublishFailure::shownDetail('media_spec', 'TikTok publish failed: file_format_check_failed'))->toBeNull()
+        ->and(PublicApprovalController::refusedBy(new SocialPost, new RuntimeException('file_format_check_failed')))->toContain('JPG or WebP photos');
 });
 
 it('sends a new TikTok post with a PNG as a JPG, and refuses a GIF without charging', function () {

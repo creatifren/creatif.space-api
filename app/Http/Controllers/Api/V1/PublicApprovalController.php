@@ -480,7 +480,11 @@ class PublicApprovalController extends Controller
         $raw = $e instanceof RequestException
             ? ($e->response->json('message') ?? $e->response->json('error.message') ?? $e->response->json('error') ?? $e->response->body())
             : $e->getMessage();
-        $reason = PublishFailure::detail(is_string($raw) ? $raw : json_encode($raw)) ?? 'no reason given';
+        $raw = is_string($raw) ? $raw : (string) json_encode($raw);
+        if (PublishFailure::isTikTokFormat($raw)) {
+            return PublishFailure::reason('media_spec', 'tiktok', $raw);
+        }
+        $reason = PublishFailure::detail($raw) ?? 'no reason given';
 
         return "{$network} did not accept it: {$reason}.";
     }
