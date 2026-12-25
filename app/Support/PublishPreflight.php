@@ -6,6 +6,7 @@ use App\Exceptions\PublishPreflightFailed;
 use App\Models\SocialAccount;
 use App\Support\Media\FileSignature;
 use App\Support\Media\MediaLinks;
+use App\Support\Media\MediaVariants;
 
 /**
  * What each network needs before a post may go to it — checked before
@@ -82,6 +83,10 @@ final class PublishPreflight
                     : 'YouTube takes exactly one video and nothing else. Send the other media to the other channels in a separate post.');
             }
 
+            if ($platform === 'tiktok' && ($refused = self::tiktokRefuses($media ?? [])) !== null) {
+                $add('media_spec', $refused);
+            }
+
             if ($platform === 'pinterest') {
                 $pinterestSeen++;
 
@@ -105,6 +110,40 @@ final class PublishPreflight
         }
 
         return $problems;
+    }
+
+    /**
+     * TikTok takes JPG and WebP photos only. Our own PNGs go out as JPG
+     * copies (OutstandService); this names what cannot be turned into one:
+     * a GIF, a PNG that is not in the library, a PNG too large to convert.
+     *
+     * @param  array<int, array<string, mixed>>  $media
+     */
+    private static function tiktokRefuses(array $media): ?string
+    {
+        foreach (array_values($media) as $i => $m) {
+            $url = (string) ($m['url'] ?? '');
+            if (self::kind($url) !== 'image') {
+                continue;
+            }
+            $file = MediaLinks::fileFor($url);
+            $ext = $file !== null
+                ? strtolower((string) FileSignature::extension($file->mime_type))
+                : strtolower(pathinfo((string) parse_url($url, PHP_URL_PATH), PATHINFO_EXTENSION));
+            if (in_array($ext, ['', 'jpg', 'jpeg', 'webp'], true)) {
+                continue;
+            }
+            $tooLarge = $file !== null && (int) $file->width * (int) $file->height > MediaVariants::MAX_PIXELS;
+            if ($ext === 'png' && $file !== null && ! $tooLarge) {
+                continue;
+            }
+
+            return 'TikTok takes JPG or WebP photos only. Image '.($i + 1).' is a '.strtoupper($ext)
+                .($ext === 'png' && $tooLarge ? ' too large for us to turn into a JPG' : '')
+                .'. Save it as JPG and add it again, or post to TikTok separately.';
+        }
+
+        return null;
     }
 
     /**
