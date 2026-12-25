@@ -40,6 +40,15 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 /*
+ * How long a run that was killed (deploy, restart) may keep its lock. Laravel's
+ * default is a day: one kill at the wrong second and the job is silently
+ * skipped until tomorrow, RetryRateLimitedPublishes and SendApprovedHeldPosts
+ * included. A job only goes on the queue here, which takes milliseconds;
+ * the commands run here themselves, so they keep an hour.
+ */
+$lock = 10;
+
+/*
  * Billing runs before anyone is awake: a plan that lapsed overnight should
  * already say so by the time its owner opens the dashboard.
  */
@@ -92,14 +101,14 @@ Schedule::job(new PruneStaleUploads)->hourly();
  * the time this looks.
  */
 // Hourly: a file at "0 days left" goes within the hour, not up to a day later (QA-FILE-014).
-Schedule::job(new PurgeTrashedFiles)->hourlyAt(45)->withoutOverlapping();
+Schedule::job(new PurgeTrashedFiles)->hourlyAt(45)->withoutOverlapping($lock);
 
 /*
  * Media v2 retention: post media past its rule (MediaRetention). After the
  * Trash purge, before the archives. MEDIA_RETENTION_MODE=report (default)
  * only logs what it would delete; delete deletes.
  */
-Schedule::job(new ApplyMediaRetention)->dailyAt('01:48')->withoutOverlapping();
+Schedule::job(new ApplyMediaRetention)->dailyAt('01:48')->withoutOverlapping($lock);
 
 /*
  * Downgrade notices: 7 days and 1 day before a downgraded account's kept
@@ -153,32 +162,32 @@ Schedule::job(new SyncInboxes)->hourly();
  * Destinations a platform rate-limited wait with a retry_at instead of
  * failing on the spot; every minute, the ones whose wait is over go again.
  */
-Schedule::job(new RetryRateLimitedPublishes)->everyMinute()->withoutOverlapping();
+Schedule::job(new RetryRateLimitedPublishes)->everyMinute()->withoutOverlapping($lock);
 
 /*
  * Channel health: a live read-only check of each connected channel right
  * after it connects and once a day after that, a few per minute so the
  * round spreads over the day. A failed check emails the owner once.
  */
-Schedule::job(new VerifyChannels)->everyMinute()->withoutOverlapping();
+Schedule::job(new VerifyChannels)->everyMinute()->withoutOverlapping($lock);
 
 /*
  * Posts a client approved while their slot was past the relay's scheduling
  * horizon wait approved; each goes to the relay once its slot is inside it.
  */
-Schedule::job(new SendApprovedHeldPosts)->everyFiveMinutes()->withoutOverlapping();
+Schedule::job(new SendApprovedHeldPosts)->everyFiveMinutes()->withoutOverlapping($lock);
 
 /*
  * v1.32 "Not approved in time": a post still waiting past its deadline
  * (Share plan answer_hours, else its time) does not go out — Failed, owner told.
  */
-Schedule::job(new ExpireUnapprovedPosts)->everyFiveMinutes()->withoutOverlapping();
+Schedule::job(new ExpireUnapprovedPosts)->everyFiveMinutes()->withoutOverlapping($lock);
 
 /*
  * v1.32 emails to Share plan approvers: invite once, new posts about 15
  * minutes after they were added, one deadline reminder per post.
  */
-Schedule::job(new SendSharePlanMails)->everyFiveMinutes()->withoutOverlapping();
+Schedule::job(new SendSharePlanMails)->everyFiveMinutes()->withoutOverlapping($lock);
 
 /*
  * The morning ops mail: failed jobs and failed publishes in the last 24h,
@@ -190,7 +199,7 @@ Schedule::command('ops:daily-digest')->dailyAt('06:20');
  * Owner alert: connected social accounts reach 80, then 900 (Outstand plan
  * size). One mail per step.
  */
-Schedule::command('ops:accounts-alert')->hourlyAt(17)->withoutOverlapping();
+Schedule::command('ops:accounts-alert')->hourlyAt(17)->withoutOverlapping(55);
 
 /*
  * A copy of the database off the server, once a day: asked every hour, made
@@ -204,19 +213,22 @@ if (app()->environment('production')) {
 /*
  * Accounts whose deletion grace period (30 days) has passed are purged.
  */
-Schedule::command('accounts:purge-deleted')->dailyAt('03:25')->withoutOverlapping();
+Schedule::command('accounts:purge-deleted')->dailyAt('03:25')->withoutOverlapping(55);
 
 /*
  * Engage data of disconnected channels (P1 privacy): deleted at disconnect;
  * this sweeps up anything a bulk update or a racing webhook left behind.
  */
-Schedule::command('inbox:purge-disconnected')->dailyAt('03:30')->withoutOverlapping();
+Schedule::command('inbox:purge-disconnected')->dailyAt('03:30')->withoutOverlapping(55);
 
 /*
  * The same db / queue / storage checks as GET /api/v1/health; a failure is
  * logged as a warning (health.selfcheck_failed) naming the failed checks.
  */
-Schedule::command('health:selfcheck')->everyFiveMinutes()->withoutOverlapping();
+Schedule::command('health:selfcheck')->everyFiveMinutes()->withoutOverlapping($lock);
+
+// Scheduled jobs that have gone quiet: one mail, each job once a day (docs/monitoring.md).
+Schedule::command('ops:jobs-watch')->everyFifteenMinutes()->withoutOverlapping(14);
 
 // The scheduler's pulse: GET /api/v1/health reports it as scheduler_last_tick.
 Schedule::call(new SchedulerHeartbeat)->everyMinute()->name('scheduler:heartbeat');
@@ -235,7 +247,7 @@ Schedule::job(new SendClientReports)->hourlyAt(2);
  * and the first goes out within 24 hours (once per link, opt-out per link).
  * Every 15 minutes, so the email lands close to the 24-hour mark.
  */
-Schedule::job(new SendContentPlanReminders)->everyFifteenMinutes()->withoutOverlapping();
+Schedule::job(new SendContentPlanReminders)->everyFifteenMinutes()->withoutOverlapping($lock);
 
 // Account exports: the ZIP goes once its 24-hour link has expired.
 Schedule::job(new PruneAccountExports)->hourly();
@@ -246,26 +258,26 @@ Schedule::job(new PruneAccountExports)->hourly();
 // 25 Dec 2026: the reminders for new accounts can come back, day 1 and day 4,
 // but only when ONBOARDING_REMINDERS is on (off by default).
 if (config('services.onboarding.reminders')) {
-    Schedule::job(new SendConnectNudges)->hourlyAt(25)->withoutOverlapping();
+    Schedule::job(new SendConnectNudges)->hourlyAt(25)->withoutOverlapping($lock);
 }
 
 // A scheduled post whose time passed 30 minutes ago and has not gone out:
 // one "Post missed" email per post, on the publish_failed switch.
-Schedule::job(new NotifyMissedPosts)->everyFiveMinutes()->withoutOverlapping();
+Schedule::job(new NotifyMissedPosts)->everyFiveMinutes()->withoutOverlapping($lock);
 
 // A sent post still pending 5 minutes after it was due (relay took it but
 // never said published or failed): cancelled at the relay if nothing went
 // out, then failed with a reason and refunded — never left silent.
-Schedule::job(new FailUnconfirmedPublishes)->everyMinute()->withoutOverlapping();
+Schedule::job(new FailUnconfirmedPublishes)->everyMinute()->withoutOverlapping($lock);
 // Once a day the same check looks back 90 days, so a destination that fell out
 // of the 24-hour window while still pending is settled too (20 Dec 2026).
-Schedule::job(new FailUnconfirmedPublishes(FailUnconfirmedPublishes::WIDE_LOOKBACK_HOURS))->dailyAt('22:10')->withoutOverlapping();
+Schedule::job(new FailUnconfirmedPublishes(FailUnconfirmedPublishes::WIDE_LOOKBACK_HOURS))->dailyAt('22:10')->withoutOverlapping($lock);
 
 /*
  * Posts handed to the relay before 20 Dec 2026 with PNG photos for TikTok:
  * their media goes again as JPEG, once each. Remove after 20 Jan 2027.
  */
-Schedule::job(new RefreshTikTokPngMedia)->everyTenMinutes()->withoutOverlapping();
+Schedule::job(new RefreshTikTokPngMedia)->everyTenMinutes()->withoutOverlapping($lock);
 
 // Scheduled posts that skip the client who approves first: counted, never changed (24 Dec 2026).
-Schedule::command('approvals:count-unasked')->dailyAt('03:10')->withoutOverlapping();
+Schedule::command('approvals:count-unasked')->dailyAt('03:10')->withoutOverlapping(55);

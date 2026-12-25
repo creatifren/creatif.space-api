@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Support\DbBackupStatus;
 use App\Support\HealthProbe;
 use App\Support\SchedulerHeartbeat;
+use App\Support\SchedulerWatch;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Cache;
 
@@ -33,10 +34,11 @@ class PublicHealthController extends Controller
     public function __invoke(HealthProbe $probe): JsonResponse
     {
         /** @var array{checks: array<string, bool>, queue_lag: int|null} $cached */
-        $cached = Cache::remember('health:public:v2', now()->addSeconds(self::CACHE_SECONDS), fn () => [
-            'checks' => $probe->run(),
-            'queue_lag' => HealthProbe::queueLag(),
-        ]);
+        $cached = Cache::remember('health:public:v2', now()->addSeconds(self::CACHE_SECONDS), function () use ($probe) {
+            SchedulerWatch::check();
+
+            return ['checks' => $probe->run(), 'queue_lag' => HealthProbe::queueLag()];
+        });
         $checks = $cached['checks'];
         $ok = ! in_array(false, $checks, true);
 
