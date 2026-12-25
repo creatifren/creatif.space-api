@@ -34,7 +34,7 @@ class ConnectChannelNudge extends Notification implements ShouldQueue
         return ApprovalMailFooter::sloganOnly(Onboarding::withStop((new MailMessage)
             ->subject('Connect your first account')
             ->greeting('Hi '.$notifiable->name.',')
-            ->line('No social account is connected yet, so nothing can be scheduled or published. Connect one, and your own profile takes the place of the sample data.')
+            ->line('No social account is connected yet, so nothing can be scheduled or published. Connect one to plan and publish on your own profile.')
             ->action('Connect an account', $app.'/post/channels')
             ->line('Instagram, TikTok, LinkedIn and six more networks work. You can also write drafts first and connect later.')
             ->line('Stuck on a step? Reply to this email and a person will answer.'), $notifiable));

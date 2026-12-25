@@ -36,7 +36,7 @@ class FirstPostNudge extends Notification implements ShouldQueue
             ->greeting('Hi '.$notifiable->name.',')
             ->line('Your account is connected. Now write one post, pick a time, and Creatif Space publishes it for you.')
             ->action('Write your first post', $app.'/compose')
-            ->line('**Working for a client?** Open Share plan and turn on Ask for approval. Your client gets one link, and the post waits for their yes.')
+            ->line('**Working for a client?** Open Share plan, add their email and turn on Ask for approval. They get one link, and their posts wait for a yes.')
             ->line('Questions? Reply to this email and a person will answer.'), $notifiable));
     }
 }
