@@ -35,13 +35,13 @@ class SendConnectNudges implements ShouldQueue
         $this->each(
             $this->ofAge($now, Onboarding::NUDGE_AFTER_HOURS, Onboarding::NUDGE_UNTIL_HOURS)
                 ->whereNull('connect_nudge_sent_at')
-                ->whereDoesntHave('socialAccounts', fn (Builder $q) => $q->notSample()),
+                ->whereDoesntHave('socialAccounts', fn (Builder $q) => $q->where('is_demo', false)),
             fn (User $user) => Onboarding::nudge($user, $now),
         );
         $this->each(
             $this->ofAge($now, Onboarding::FIRST_POST_AFTER_HOURS, Onboarding::FIRST_POST_UNTIL_HOURS)
                 ->whereNull('first_post_nudge_sent_at')
-                ->whereHas('socialAccounts', fn (Builder $q) => $q->notSample()),
+                ->whereHas('socialAccounts', fn (Builder $q) => $q->where('is_demo', false)),
             fn (User $user) => Onboarding::firstPost($user, $now),
         );
     }

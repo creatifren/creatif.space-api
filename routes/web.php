@@ -1,9 +1,9 @@
 <?php
 
 use App\Http\Controllers\Api\V1\ProfileFontController;
+use App\Http\Controllers\Auth\AppleAuthController;
 use App\Http\Controllers\Auth\ApproverLinkController;
 use App\Http\Controllers\Auth\EmailCodeAuthController;
-use App\Http\Controllers\Auth\AppleAuthController;
 use App\Http\Controllers\Auth\GoogleAuthController;
 use App\Http\Controllers\Auth\PasswordAuthController;
 use App\Http\Controllers\Auth\ReviewerLoginController;
@@ -14,8 +14,10 @@ use App\Http\Middleware\PendingAuthorizations;
 use App\Http\Middleware\RememberPendingAuthorization;
 use App\Http\Middleware\RequirePkce;
 use App\Http\Middleware\ResolveClientMetadataDocument;
+use App\Models\User;
 use App\OAuth\AuthorizeResume;
 use App\OAuth\OAuthRateLimits;
+use App\Support\Onboarding;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
@@ -133,3 +135,15 @@ Route::get('/.well-known/security.txt', function () {
 
     return response($body, 200, ['Content-Type' => 'text/plain; charset=utf-8', 'Cache-Control' => 'public, max-age=86400']);
 })->middleware('throttle:60,1')->name('security.txt');
+
+// Stop the reminder emails for new accounts, from the email, without signing
+// in: the signature is the proof. Opening the link only asks (mail scanners
+// open links); the button, or the mail app's own unsubscribe, posts.
+Route::get('/emails/reminders/{user}/stop', fn (Request $request, User $user) => response()
+    ->view('reminders-stop', ['done' => false, 'action' => $request->fullUrl()], 200, ['Cache-Control' => 'no-store']))
+    ->middleware(['signed', 'throttle:30,1'])->name('reminders.stop');
+Route::post('/emails/reminders/{user}/stop', function (User $user) {
+    Onboarding::stopReminders($user);
+
+    return response()->view('reminders-stop', ['done' => true, 'action' => ''], 200, ['Cache-Control' => 'no-store']);
+})->middleware(['signed', 'throttle:30,1']);

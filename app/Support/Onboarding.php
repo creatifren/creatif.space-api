@@ -11,6 +11,9 @@ use App\Notifications\FirstPostNudge;
 use App\Notifications\WelcomeEmail;
 use App\Services\Analytics;
 use Carbon\CarbonImmutable;
+use Illuminate\Notifications\Messages\MailMessage;
+use Illuminate\Support\Facades\URL;
+use Symfony\Component\Mime\Email;
 
 /**
  * The owner's onboarding emails, each at most once per account ever. The two
@@ -22,8 +25,8 @@ use Carbon\CarbonImmutable;
  *    (they came for /a/… or /plan/…, or by the approver email link): they
  *    are a client, not a creator. Account email, so it is always sent.
  *  - Connect nudge (ConnectChannelNudge): 24 hours after the welcome went
- *    out, if still no channel is connected. Respects Settings →
- *    Notifications → Product news (email). Never for internal accounts or
+ *    out, if still no channel is connected. Respects the product.news
+ *    email preference, which the email's own stop link turns off. Never for internal accounts or
  *    accounts that are not active.
  *  - First post (FirstPostNudge): day 4, an account is connected but nothing
  *    was ever scheduled or published. Same exclusions as the connect nudge.
@@ -102,6 +105,30 @@ final class Onboarding
         $user->notify(new FirstPostNudge);
 
         return true;
+    }
+
+    /** The link in both reminders that stops them, without signing in. */
+    public static function stopUrl(User $user): string
+    {
+        return URL::signedRoute('reminders.stop', ['user' => $user->ulid]);
+    }
+
+    public static function stopReminders(User $user): void
+    {
+        $user->notificationPreferences()->updateOrCreate(['type' => NotificationType::ProductNews->value], ['email_enabled' => false]);
+    }
+
+    /** The last line of both reminders, and the mail app's own unsubscribe button. */
+    public static function withStop(MailMessage $mail, User $user): MailMessage
+    {
+        $url = self::stopUrl($user);
+
+        return $mail
+            ->line('This is a reminder for new accounts. [Stop reminder emails]('.$url.')')
+            ->withSymfonyMessage(function (Email $message) use ($url): void {
+                $message->getHeaders()->addTextHeader('List-Unsubscribe', '<'.$url.'>');
+                $message->getHeaders()->addTextHeader('List-Unsubscribe-Post', 'List-Unsubscribe=One-Click');
+            });
     }
 
     /** What both reminders ask first: active, a creator, not ours, wants them, not sent, the right age. */

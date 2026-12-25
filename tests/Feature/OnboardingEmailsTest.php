@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\URL;
 use Laravel\Socialite\Facades\Socialite;
 use Laravel\Socialite\Two\GoogleProvider;
 use Laravel\Socialite\Two\User as GoogleUser;
+use Symfony\Component\Mime\Email;
 
 /*
  * The owner's onboarding emails: one welcome email (connect a first channel,
@@ -184,17 +185,17 @@ describe('day-2 connect nudge', function () {
     });
 
     it('says what to do, links to Channels and Claude, with the slogan footer and no provider named', function () {
-        $user = User::factory()->make(['name' => 'Rani']);
+        $user = User::factory()->create(['name' => 'Rani']);
         $mail = (new ConnectChannelNudge)->toMail($user);
         $html = (string) $mail->render();
         $text = obText($html);
 
         expect($mail->subject)->toBe('Connect your first account')
             ->and($html)->toContain('href="https://app.creatif.space/post/channels"')
-            ->toContain('href="https://app.creatif.space/settings?section=notifications"')
+            ->toContain('Stop reminder emails')
             ->toContain('class="approval-slogan"')
             ->not->toContain('class="approval-link"')
-            ->and($text)->toContain('Settings → Notifications → Product news');
+            ->and($text)->not->toContain('Settings →');
 
         foreach (['Outstand', 'Post for Me', 'Resend', 'OpenAI', 'Capy'] as $vendor) {
             expect($text)->not->toContain($vendor);
@@ -267,10 +268,10 @@ describe('day-4 first post email', function () {
     });
 
     it('says one next step, how to get a client’s yes, and where to turn it off', function () {
-        $html = (string) (new FirstPostNudge)->toMail(User::factory()->make(['name' => 'Rani']))->render();
+        $html = (string) (new FirstPostNudge)->toMail(User::factory()->create(['name' => 'Rani']))->render();
 
         expect($html)->toContain('href="https://app.creatif.space/compose"')
-            ->toContain('href="https://app.creatif.space/settings?section=notifications"')
+            ->toContain('Stop reminder emails')
             ->and(obText($html))->toContain('Ask for approval')->not->toContain('Outstand');
     });
 });
@@ -281,4 +282,38 @@ it('keeps the approval emails\' footer link (the slogan-only footer is the onboa
 
     expect($html)->toContain('class="approval-link"')
         ->toContain('utm_source=approval-footer');
+});
+
+describe('stopping the reminders', function () {
+    it('asks when the link is opened, and stops when the button is pressed, without signing in', function () {
+        $user = obCreator(25);
+        $url = Onboarding::stopUrl($user);
+
+        $this->get($url)->assertOk()->assertSee('Stop reminder emails?');
+        expect(Onboarding::nudge($user->fresh()))->toBeTrue();
+
+        $this->post($url)->assertOk()->assertSee('Reminder emails are off');
+        $later = $user->fresh();
+        expect((new ConnectChannelNudge)->via($later))->toBe([])->and((new FirstPostNudge)->via($later))->toBe([]);
+    });
+
+    it('refuses a changed link and another person’s', function () {
+        [$a, $b] = [obCreator(25), obCreator(25)];
+        $url = str_replace($a->ulid, $b->ulid, Onboarding::stopUrl($a));
+
+        $this->get($url)->assertForbidden();
+        $this->post($url)->assertForbidden();
+        expect((new ConnectChannelNudge)->via($b->fresh()))->toBe(['mail']);
+    });
+
+    it('gives the mail app its own unsubscribe button', function () {
+        $user = obCreator(25);
+        $message = new Email;
+        foreach ((new FirstPostNudge)->toMail($user)->callbacks as $callback) {
+            $callback($message);
+        }
+
+        expect($message->getHeaders()->get('List-Unsubscribe')?->getBodyAsString())->toBe('<'.Onboarding::stopUrl($user).'>')
+            ->and($message->getHeaders()->get('List-Unsubscribe-Post')?->getBodyAsString())->toBe('List-Unsubscribe=One-Click');
+    });
 });

@@ -65,6 +65,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'api/v1/referrals/*/click',
             'api/v1/spaces/*/events',
             'api/v1/profiles/*/spaces/*/unlock',
+            'emails/reminders/*/stop',
         ]);
 
         // The visitor's IP may come only from our app server (TRUSTED_PROXIES),
