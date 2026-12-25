@@ -387,6 +387,13 @@ class CreemWebhookController extends Controller
             }
             $invoice->update(['status' => InvoiceStatus::Refunded]);
             CommissionEngine::reverseForInvoice($invoice);
+            // A refund does not end a plan here (a duplicate charge is refunded
+            // while the plan rightly runs on), so a person decides that.
+            $subscription = $invoice->subscription;
+            if ($subscription?->isEntitled() && $subscription->cancelled_at === null) {
+                BillingNeedsReview::staff($event['eventType'], $event['id'],
+                    "Invoice {$invoice->number} was refunded in full and its plan is still running. If the plan should end too, cancel it in Creem.");
+            }
 
             return;
         }
