@@ -109,6 +109,7 @@ it('tries again when the mail could not be sent', function () {
     $this->artisan('ops:jobs-watch')->assertFailed();
 
     Notification::fake();
+    app()->instance(Dispatcher::class, Notification::getFacadeRoot());
     watchFor(15, [SendApprovedHeldPosts::class]);
     Notification::assertSentOnDemandTimes(OpsJobsQuiet::class, 1);
 });
