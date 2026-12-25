@@ -7,6 +7,7 @@ use App\Support\JobWatch;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Notification;
+use Throwable;
 
 /**
  * Every 15 minutes: scheduled jobs that have gone quiet (App\Support\JobWatch),
@@ -20,11 +21,11 @@ class OpsJobsWatch extends Command
 
     public function handle(): int
     {
-        // Back after a stop (server restart, cron gone): give every job a round before judging it.
+        // Back after a stop (server restart, cron gone): give every job, the hourly ones too, a round before judging it.
         $previous = Cache::get('job-watch:last');
         Cache::forever('job-watch:last', now()->getTimestamp());
         if (is_int($previous) && $previous < now()->subMinutes(25)->getTimestamp()) {
-            Cache::put('job-watch:settle', 1, now()->addMinutes(20));
+            Cache::put('job-watch:settle', 1, now()->addMinutes(75));
         }
         if (Cache::has('job-watch:settle')) {
             $this->info('The scheduler has just come back; checking again next time.');
@@ -38,7 +39,17 @@ class OpsJobsWatch extends Command
         }
         $new = array_values(array_filter($quiet, fn (array $job) => Cache::add('job-watch:alerted:'.$job['name'], 1, now()->addDay())));
         if ($new !== []) {
-            Notification::route('mail', (string) config('services.ops.alert_email'))->notify(new OpsJobsQuiet($new));
+            try {
+                Notification::route('mail', (string) config('services.ops.alert_email'))->notify(new OpsJobsQuiet($new));
+            } catch (Throwable $e) {
+                // Not sent: tried again in 15 minutes, never silent for a day.
+                foreach ($new as $job) {
+                    Cache::forget('job-watch:alerted:'.$job['name']);
+                }
+                report($e);
+
+                return self::FAILURE;
+            }
         }
         $this->info(count($quiet).' quiet, '.count($new).' mailed.');
 

@@ -6,19 +6,19 @@ A job that **stops running** shows up here (25 Dec 2026):
 | What stops | Who notices | How fast |
 |---|---|---|
 | One scheduled job (stuck lock, gone from the schedule, keeps failing) | `ops:jobs-watch`, from the scheduler | below |
-| The queue worker | `ops:jobs-watch`: every queued job goes quiet at once | 30 to 45 minutes |
+| The queue worker | `ops:jobs-watch`: the jobs that run every few minutes go quiet first, the hourly ones after two hours, the daily ones after their next time | 30 to 45 minutes |
 | The scheduler (cron) | the web side: a fresh `GET /api/v1/health` sees a tick older than 15 minutes (`SchedulerWatch`) | 15 minutes plus the next visitor |
 | The database copy | `db:backup` mails a failure, `ops:daily-digest` one older than 36 hours | the same or next day |
 | The whole server | **nobody on this server can.** Needs a check from outside (`/api/v1/health`) | not covered |
 
-All mails go to `OPS_ALERT_EMAIL`, not through the queue. One job mails at most once a day, a stopped scheduler once in 6 hours.
-After a stop of 25 minutes or more (server restart) the check waits 20 minutes, so a restart is not an alarm.
+All mails go to `OPS_ALERT_EMAIL`, not through the queue. One job mails at most once a day, a stopped scheduler once in 6 hours; a mail that could not be sent is tried again.
+After a stop of 25 minutes or more (server restart) the check waits 75 minutes, so a restart is not an alarm.
 
 **When is a job quiet?** Its last good run is older than two missed runs plus 15 minutes (at least 30 minutes). Daily and
 rarer: the run due two hours ago did not finish well. The rule comes from the job's own cron line (`App\Support\JobWatch`),
 so a new job is watched without setup. Add it to the list below; `JobWatchTest` fails when it is missing.
 
-A run that was killed keeps its lock for 10 minutes (commands 55), not Laravel's default of a day.
+A run that was killed keeps its lock for 10 minutes (commands up to 55), not Laravel's default of a day.
 
 By hand: `php artisan ops:jobs-watch` prints the quiet ones, `php artisan schedule:list` prints the schedule.
 

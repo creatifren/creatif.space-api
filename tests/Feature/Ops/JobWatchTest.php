@@ -1,6 +1,7 @@
 <?php
 
 use App\Jobs\ExpireSubscriptions;
+use App\Jobs\PurgeTrashedFiles;
 use App\Jobs\SendApprovedHeldPosts;
 use App\Notifications\OpsJobsQuiet;
 use App\Notifications\OpsSchedulerStopped;
@@ -9,6 +10,7 @@ use App\Support\SchedulerHeartbeat;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Events\ScheduledTaskFinished;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Notifications\Dispatcher;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Notification;
 
@@ -83,6 +85,32 @@ it('does not call a server restart a dead job', function () {
     $this->artisan('ops:jobs-watch')->assertSuccessful();
     watchFor(60);
     Notification::assertNothingSent();
+});
+
+it('gives an hourly job its next time after a stop of two hours', function () {
+    $hourly = [PurgeTrashedFiles::class]; // at :45
+    allRan();
+    $this->artisan('ops:jobs-watch');
+    $this->travel(116)->minutes(); // back at 06:56
+    allRan($hourly);
+    $this->artisan('ops:jobs-watch');
+    watchFor(45, $hourly);
+    allRan();
+    watchFor(60);
+    Notification::assertNothingSent();
+});
+
+it('tries again when the mail could not be sent', function () {
+    allRan();
+    watchFor(30, [SendApprovedHeldPosts::class]);
+    $this->mock(Dispatcher::class)->shouldReceive('send')->once()->andThrow(new RuntimeException('smtp down'));
+    $this->travel(15)->minutes();
+    allRan([SendApprovedHeldPosts::class]);
+    $this->artisan('ops:jobs-watch')->assertFailed();
+
+    Notification::fake();
+    watchFor(15, [SendApprovedHeldPosts::class]);
+    Notification::assertSentOnDemandTimes(OpsJobsQuiet::class, 1);
 });
 
 it('counts a queued job when the worker finished it, not when it was queued', function () {

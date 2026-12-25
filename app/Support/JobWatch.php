@@ -54,8 +54,8 @@ class JobWatch
     /** A job the worker finished; anything not on the schedule is ignored. */
     public static function processed(string $class): void
     {
-        self::$queued ??= collect(app(Schedule::class)->events())
-            ->filter(self::isQueued(...))->mapWithKeys(fn (Event $e) => [self::name($e) => true])->all();
+        self::$queued ??= array_fill_keys(
+            array_map(self::name(...), array_filter(app(Schedule::class)->events(), self::isQueued(...))), true);
         if (isset(self::$queued[$class])) {
             self::done($class);
         }

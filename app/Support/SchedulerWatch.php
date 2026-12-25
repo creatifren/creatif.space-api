@@ -25,7 +25,12 @@ class SchedulerWatch
                 return;
             }
             if (Cache::add('scheduler-watch:alerted', 1, now()->addHours(6))) {
-                Notification::route('mail', (string) config('services.ops.alert_email'))->notify(new OpsSchedulerStopped($last));
+                try {
+                    Notification::route('mail', (string) config('services.ops.alert_email'))->notify(new OpsSchedulerStopped($last));
+                } catch (Throwable $e) {
+                    Cache::forget('scheduler-watch:alerted'); // not sent: tried again
+                    throw $e;
+                }
             }
         } catch (Throwable $e) {
             report($e);
