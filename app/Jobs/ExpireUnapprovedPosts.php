@@ -10,6 +10,7 @@ use App\Models\SocialPost;
 use App\Notifications\ApprovalExpired;
 use App\Support\ApprovalDeadline;
 use App\Support\SharePlan;
+use App\Support\SilentYes;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -67,6 +68,26 @@ class ExpireUnapprovedPosts implements ShouldQueue
             $deadline = ApprovalDeadline::for($post, $hours, ApprovalDeadline::later($asked[$post->id] ?? null, $since));
             if ($deadline->isFuture()) {
                 continue;
+            }
+
+            // Agreed with this client: no answer means yes. An answer being
+            // sent holds the same lock; the next run sees what it became.
+            $lock = Cache::lock("social-post:{$post->id}:approve", 30);
+            if (! $lock->get()) {
+                continue;
+            }
+            try {
+                if (SilentYes::approve($post)) {
+                    continue;
+                }
+            } catch (Throwable $e) {
+                Log::warning('approval.silent_yes_failed', ['post' => $post->id, 'error' => $e->getMessage()]);
+                // A hiccup of ours is not "nobody answered": looked at again on the next run.
+                if ($post->scheduled_at->isAfter(now()->addMinutes(30))) {
+                    continue;
+                }
+            } finally {
+                $lock->release();
             }
 
             // An approval under way holds this lock while the relay answers:

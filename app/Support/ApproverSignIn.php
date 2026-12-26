@@ -28,7 +28,7 @@ final class ApproverSignIn
 
     public static function send(SocialApprovalLink $link, string $email): bool
     {
-        if ($link->approver_email !== null && $link->approver_email !== $email) {
+        if ($link->approver_email !== null && ! $link->isApprover($email)) {
             Log::info('approver.email_link_ignored', ['link' => $link->ulid, 'reason' => 'not_approver']);
 
             return false;

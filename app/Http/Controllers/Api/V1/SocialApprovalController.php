@@ -12,9 +12,9 @@ use App\Exceptions\PublishPreflightFailed;
 use App\Exceptions\ScheduleBeyondHorizon;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\SocialPostResource;
+use App\Models\ClientLabel;
 use App\Models\InsightShareLink;
 use App\Models\SocialAccount;
-use App\Models\ClientLabel;
 use App\Models\SocialApprovalLink;
 use App\Models\SocialPost;
 use App\Models\SocialPostComment;
@@ -30,6 +30,7 @@ use App\Support\RateLimitHeaders;
 use App\Support\SendConfirmation;
 use App\Support\SharePlan;
 use App\Support\SocialPostRelay;
+use App\Support\TwoYes;
 use App\Support\Workspace;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -466,6 +467,12 @@ class SocialApprovalController extends Controller
             return response()->json(['message' => 'A link needs at least one post — revoke it instead.'], 422);
         }
 
+        // A client's own plan is answered by that client's approver: changed on the client, in one place.
+        if ($link->kind === SocialApprovalLink::KIND_LABEL && isset($validated['approver_email']) && (string) $link->clientLabel?->approver_email !== ''
+            && mb_strtolower(trim($validated['approver_email'])) !== mb_strtolower((string) $link->clientLabel?->approver_email)) {
+            throw ValidationException::withMessages(['approver_email' => 'This is the client’s own plan. Change the approver on the client.']);
+        }
+
         DB::transaction(function () use ($request, $link, $validated, $add, $remove, $scope): void {
             $fields = array_intersect_key($validated, array_flip(['title', 'client_name', 'approver_email']));
             if (array_key_exists('client_id', $validated)) {
@@ -483,6 +490,9 @@ class SocialApprovalController extends Controller
             if (isset($fields['approver_email'])) {
                 // Re-addressed by the owner: no longer a first-use binding.
                 $fields['approver_bound_at'] = null;
+                if ($fields['approver_email'] !== $link->approver_email) {
+                    $link->forceFill(['silent_yes_at' => null, 'silent_yes_by' => null]);
+                }
             }
             if (array_key_exists('expires_in_hours', $validated)) {
                 $hours = $validated['expires_in_hours'];
@@ -860,7 +870,7 @@ class SocialApprovalController extends Controller
             'id' => $link->ulid,
             'url' => $link->url(),
             // v1.32 Share plan (label | account): its fixed address, else null.
-            'share' => $link->isShare() ? ['kind' => $link->kind, 'slug' => $link->slug, 'url' => \App\Support\SharePlan::url($link)] : null,
+            'share' => $link->isShare() ? ['kind' => $link->kind, 'slug' => $link->slug, 'url' => SharePlan::url($link)] : null,
             'title' => $link->title,
             'client_name' => $link->client_name,
             // v7: the client label (id, name, initials, colour); null on a link for no client.
@@ -928,7 +938,7 @@ class SocialApprovalController extends Controller
 
         $links = SocialApprovalLink::query()
             ->live()
-            ->where('approver_email', mb_strtolower(trim($user->email)))
+            ->forApprover($user->email)
             ->with('user:id,name')
             ->latest('id')
             ->limit(100)
@@ -942,7 +952,9 @@ class SocialApprovalController extends Controller
                 ->whereIn('approval', array_map(fn (SocialPostApproval $a) => $a->value, PlanScope::decidableFrom($link)))
                 ->whereNot('approval', SocialPostApproval::Revision->value)
                 ->orderBy('scheduled_at')
-                ->get();
+                ->get()
+                // Said yes already: it waits for the other approver.
+                ->reject(fn (SocialPost $p) => TwoYes::gave($p, $user));
             if ($posts->isEmpty()) {
                 continue;
             }
@@ -999,7 +1011,7 @@ class SocialApprovalController extends Controller
         $plans = SocialApprovalLink::query()
             ->live()
             ->whereNotNull('scope_from')
-            ->where('approver_email', $email)
+            ->forApprover($email)
             ->with('user:id,name')
             ->latest('id')
             ->limit(100)

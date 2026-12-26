@@ -3,6 +3,7 @@
 namespace App\Notifications;
 
 use App\Models\SocialApprovalLink;
+use App\Support\SilentYes;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 
@@ -29,6 +30,7 @@ class SharePlanDigest extends Notification
         return ApprovalMailFooter::on((new MailMessage)
             ->subject("{$posts} for {$plan}")
             ->line(SharePlanMail::first($this->link)." added {$posts} that {$verb} your answer.")
+            ->lineIf(SilentYes::agreed($this->link), SilentYes::mailLine($this->link))
             ->line('New posts reach you in about 15 minutes. Posts added together come in one email.')
             ->action($this->new === 1 ? 'Review 1 post' : "Review {$this->new} posts", SharePlanMail::url($this->link))
             ->line('New posts email from Creatif Space.'));

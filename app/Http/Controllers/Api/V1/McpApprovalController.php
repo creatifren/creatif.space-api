@@ -168,7 +168,7 @@ class McpApprovalController extends Controller
                     ? 'This link has no invited approver yet — open it in a browser and decide there first.'
                     : 'This link was sent to a different email address than this account’s.',
                 'reason' => 'approver_mismatch',
-                'expected_hint' => $link->approver_email === null ? null : ApproverGate::hint($link->approver_email),
+                'expected_hint' => ApproverGate::hintFor($link),
             ], 403));
         }
 

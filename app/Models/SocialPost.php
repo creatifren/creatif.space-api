@@ -2,13 +2,13 @@
 
 namespace App\Models;
 
-use App\Models\Concerns\HasSampleFlag;
 use App\Casts\UtcDateTime;
 use App\Enums\SocialPostApproval;
 use App\Enums\SocialPostStatus;
 use App\Enums\SocialPostTargetStatus;
 use App\Jobs\AddPublishedPostToSpaces;
 use App\Jobs\PostFirstComment;
+use App\Models\Concerns\HasSampleFlag;
 use App\Models\Contracts\WorkspaceOwned;
 use App\Notifications\SocialPostFailed;
 use App\Services\DemoSocialProvider;
@@ -34,6 +34,9 @@ use Illuminate\Support\Facades\DB;
  * @property string $caption
  * @property array{keyword: string, mode: string, message: string, paused_at?: string|null}|null $auto_dm v10.5 Auto DM on comment
  * @property string $type
+ * @property array{label: int, email: string, name: string, at: string}|null $first_yes the first of two yeses (App\Support\TwoYes)
+ * @property array{link: int, at: string, by: string, version: string}|null $told what the client was emailed (App\Support\SilentYes)
+ * @property array{state: string, text?: string, label?: int, note?: string|null, by?: string|null, at?: string|null}|null $idea asked before design (App\Support\Ideas)
  * @property list<string>|null $labels
  * @property array<int, array{url: string}>|null $media
  * @property CarbonImmutable|null $scheduled_at
@@ -49,10 +52,10 @@ use Illuminate\Support\Facades\DB;
  */
 class SocialPost extends Model implements WorkspaceOwned
 {
-    use HasSampleFlag;
-
     /** @use HasFactory<SocialPostFactory> */
     use HasFactory;
+
+    use HasSampleFlag;
 
     /** v1.32: the approval value before the current update, and whether this save is an update (not columns). */
     public ?string $approvalBefore = null;
@@ -106,6 +109,11 @@ class SocialPost extends Model implements WorkspaceOwned
             'review_requested_at' => 'datetime',
             // v10.5 Auto DM on comment: {keyword, mode, message, paused_at?}
             'auto_dm' => 'array',
+            // Two approvers: {email, name, at} of the one who said yes already (App\Support\TwoYes).
+            'first_yes' => 'array',
+            'told' => 'array',
+            // A draft's idea, asked about before it is designed (App\Support\Ideas).
+            'idea' => 'array',
         ];
     }
 
@@ -152,6 +160,12 @@ class SocialPost extends Model implements WorkspaceOwned
         });
         static::updating(function (self $post): void {
             $post->approvalUpdate = true;
+            // A yes, and what a client was told, were for the post as it was. In the
+            // database, not on this copy: it may have been loaded before the yes.
+            if ($post->isDirty(['caption', 'media', 'type', 'scheduled_at', 'first_comment', 'approval'])) {
+                self::query()->whereKey($post->getKey())->update(['first_yes' => null, 'told' => null]);
+                $post->setAttribute('first_yes', null)->setAttribute('told', null)->syncOriginalAttributes(['first_yes', 'told']);
+            }
             $post->approvalChanging = $post->isDirty('approval');
             $raw = $post->getRawOriginal('approval');
             $post->approvalBefore = $raw instanceof SocialPostApproval ? $raw->value : (is_string($raw) ? $raw : null);
@@ -278,5 +292,21 @@ class SocialPost extends Model implements WorkspaceOwned
     {
         return self::query()->whereKey($this->getKey())->whereNull('failure_notified_at')
             ->update(['failure_notified_at' => now()]) === 1;
+    }
+
+    /**
+     * Which version of the post this is: everything a yes is about. An
+     * approver answers the version their page showed, not one saved since.
+     */
+    public function fingerprint(): string
+    {
+        // A library file by its id: its signed link changes, the picture does not.
+        $media = array_map(fn (array $m): array => collect($m)->map(fn (mixed $v, string $k): mixed => in_array($k, ['url', 'thumbnail_url'], true)
+            ? (MediaLinks::fileUlid((string) $v) ?? $v) : $v)->all(), $this->media ?? []);
+
+        return sha1((string) json_encode([
+            $this->caption, $media, $this->type, $this->first_comment, $this->scheduled_at?->getTimestamp(),
+            $this->loadMissing('targets')->targets->sortBy('social_account_id')->map(fn ($t) => [$t->social_account_id, $t->configuration])->values()->all(),
+        ]));
     }
 }
