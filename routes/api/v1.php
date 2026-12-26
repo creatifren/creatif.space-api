@@ -749,6 +749,9 @@ Route::middleware(['auth:sanctum,mcp', EnforceTokenScope::class, EnsureNotPendin
     Route::post('/files/{file}/complete', [FileController::class, 'complete'])
         ->middleware('throttle:60,1')
         ->name('api.v1.files.complete');
+    Route::post('/files/{file}/sizes', [FileController::class, 'sizes'])
+        ->middleware('throttle:20,1')
+        ->name('api.v1.files.sizes');
     /* Trash. Declared before /files/{file} so "trash" is never read as a
        ULID by the route matcher. */
     Route::get('/files/trash', [FileController::class, 'trash'])->name('api.v1.files.trash');

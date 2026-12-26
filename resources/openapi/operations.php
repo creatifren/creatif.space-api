@@ -186,6 +186,7 @@ return [
     'api.v1.files.move' => 'Move files to a folder',
     'api.v1.files.presign' => 'Start an upload (presigned URL)',
     'api.v1.files.complete' => 'Finish an upload',
+    'api.v1.files.sizes' => 'Cut one picture into feed, story and Pin sizes',
     'api.v1.files.trash' => 'List the Trash',
     'api.v1.files.usage' => 'Library storage usage',
     'api.v1.files.trash.empty' => 'Empty the Trash',

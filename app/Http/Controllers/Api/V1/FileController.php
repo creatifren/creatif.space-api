@@ -21,6 +21,7 @@ use App\Support\Media\MediaQuota;
 use App\Support\Media\MediaRetention;
 use App\Support\Media\MediaUploadGuard;
 use App\Support\Media\MediaVariants;
+use App\Support\Media\PictureSizes;
 use App\Support\Media\PresignedUpload;
 use App\Support\PlanQuota;
 use App\Support\Workspace;
@@ -28,6 +29,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class FileController extends Controller
@@ -345,6 +347,29 @@ class FileController extends Controller
         }
 
         return new FileResource($file->refresh());
+    }
+
+    /** One picture, all sizes: a feed, story and Pin crop as new library files. */
+    public function sizes(Request $request, File $file): JsonResponse
+    {
+        $user = Workspace::owner($request->user());
+        abort_unless($file->user_id === $user->id, 404);
+        abort_unless(Workspace::canWrite($request->user()), 403);
+        abort_unless($file->status === File::STATUS_READY, 409);
+        $validated = $request->validate([
+            'sizes' => ['required', 'array', 'min:1', 'max:3'],
+            'sizes.*' => ['string', 'distinct', Rule::in(array_keys(PictureSizes::SIZES))],
+            'x' => ['sometimes', 'numeric', 'between:0,100'],
+            'y' => ['sometimes', 'numeric', 'between:0,100'],
+        ]);
+
+        $made = PictureSizes::make($user, $file, array_values($validated['sizes']), (float) ($validated['x'] ?? 50), (float) ($validated['y'] ?? 50));
+        foreach ($made as $new) {
+            GenerateMediaVariants::dispatch($new->id);
+        }
+        StorageAlmostFull::checkAndSend($user);
+
+        return response()->json(['data' => array_map(fn (File $f): FileResource => new FileResource($f->refresh()), $made)], 201);
     }
 
     /**
