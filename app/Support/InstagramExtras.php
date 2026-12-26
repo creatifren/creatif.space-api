@@ -128,21 +128,23 @@ final class InstagramExtras
     }
 
     /**
-     * The relay takes one `instagram` block for the whole post, so Instagram
-     * accounts sent together must carry the same people and place.
+     * What one account would send, in a fixed order, to compare accounts: the
+     * relay takes one `instagram` block for the whole post.
      *
-     * @param  list<array<string, mixed>>  $configurations  the post's Instagram accounts
+     * @param  array<string, mixed>  $configuration
+     * @param  array<int, array<string, mixed>>  $media
      */
-    public static function differ(array $configurations): bool
+    public static function comparable(array $configuration, array $media, bool $story): string
     {
-        $seen = array_map(function (array $c): string {
-            $own = array_filter(array_intersect_key($c, array_flip(self::KEYS)), fn ($v) => $v !== null && $v !== [] && $v !== '');
-            ksort($own);
+        $out = self::forOutstand($configuration, $media, $story);
+        foreach (['userTags', 'collaborators'] as $list) {
+            if (isset($out[$list])) {
+                $out[$list] = array_map(fn ($v): string => (string) json_encode($v), $out[$list]);
+                sort($out[$list]);
+            }
+        }
 
-            return (string) json_encode($own);
-        }, $configurations);
-
-        return count(array_unique($seen)) > 1;
+        return (string) json_encode($out);
     }
 
     /**

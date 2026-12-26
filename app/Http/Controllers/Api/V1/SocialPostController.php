@@ -370,7 +370,7 @@ class SocialPostController extends Controller
         // draft is only saved; it is checked when it is sent.
         if (! $draft) {
             $options = app(SocialPostRelay::class)->withPinterestBoards($accounts, $options);
-            PublishPreflight::check($accounts, $validated['caption'], $captions, $validated['media'] ?? null, $options);
+            PublishPreflight::check($accounts, $validated['caption'], $captions, $validated['media'] ?? null, $options, ($validated['type'] ?? null) === 'story');
         }
 
         $destinations = $accounts->map(fn ($a) => [$a->platform, $captions[$a->ulid] ?? $validated['caption']])->all();
@@ -1015,6 +1015,7 @@ class SocialPostController extends Controller
                 ->mapWithKeys(fn ($t) => [$t->account->ulid => (string) $t->configuration['caption']])->all(),
             $socialPost->media,
             $socialPost->targets->mapWithKeys(fn ($t) => [$t->account->ulid => (array) ($t->configuration ?? [])])->all(),
+            $socialPost->type === 'story',
         );
         $past = Credits::sendPrice($user, $destinations);
 
@@ -1146,7 +1147,7 @@ class SocialPostController extends Controller
         }
 
         // What would stop the post is said now, not after the client's yes.
-        if ($asking !== null) {
+        if (($validated['approval'] ?? null) === SocialPostApproval::Client->value) {
             SocialPostRelay::ensureUsable($socialPost);
             $relay->preflight($socialPost);
         }

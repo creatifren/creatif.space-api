@@ -77,17 +77,25 @@ final class PictureSizes
         $bytes = str_starts_with($file->mime_type, 'image/') ? Storage::disk($file->disk)->get($file->path) : null;
         // The picture's own size: what the browser said at upload may be wrong or missing.
         $size = is_string($bytes) && $bytes !== '' ? @getimagesizefromstring($bytes) : false;
-        if ($size !== false && $size[0] * $size[1] > MediaVariants::MAX_PIXELS) {
+        if ($size === false) {
+            throw self::cannot();
+        }
+        if ($size[0] * $size[1] > MediaVariants::MAX_PIXELS) {
             throw ValidationException::withMessages(['file' => 'This picture is too large to cut here. Use one under 50 megapixels.']);
         }
         // As GenerateMediaVariants: a 50 megapixel photo, turned upright, needs about 400 MB.
         @ini_set('memory_limit', '512M');
         $image = is_string($bytes) && $bytes !== '' ? @imagecreatefromstring($bytes) : false;
         if (! $image instanceof GdImage) {
-            throw ValidationException::withMessages(['file' => 'This file cannot be cut into sizes. Use a JPG, PNG or WebP photo.']);
+            throw self::cannot();
         }
 
         return MediaVariants::orient($image, ExifOrientation::fromJpeg((string) $bytes));
+    }
+
+    private static function cannot(): ValidationException
+    {
+        return ValidationException::withMessages(['file' => 'This file cannot be cut into sizes. Use a JPG, PNG or WebP photo.']);
     }
 
     /** @return array{bytes: string, w: int, h: int} */

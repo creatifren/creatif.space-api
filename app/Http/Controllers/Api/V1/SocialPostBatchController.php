@@ -124,7 +124,7 @@ class SocialPostBatchController extends Controller
             // Past the relay's horizon is fine: held here, sent when close enough.
             SocialPostRelay::ensureUsable($post);
             // What a network would refuse is said now, not after the client's yes.
-            if ($asking->has($post->ulid)) {
+            if ($holds) {
                 try {
                     $relay->preflight($post);
                 } catch (PublishPreflightFailed $e) {
@@ -291,7 +291,7 @@ class SocialPostBatchController extends Controller
      * @param  list<SocialPost>  $sent
      * @param  array<string, mixed>  $was  each post's scheduled_at before the batch, by ulid
      * @param  \Closure(): void  $alive  called before each post
-     * @return array{0: list<string>, 1: list<string>, 2: list<string>}  back, stuck, kept
+     * @return array{0: list<string>, 1: list<string>, 2: list<string>} back, stuck, kept
      */
     private function rollBack(SocialPostRelay $relay, array $sent, array $was, \Closure $alive): array
     {

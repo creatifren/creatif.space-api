@@ -38,9 +38,9 @@ final class PublishPreflight
      *
      * @throws PublishPreflightFailed
      */
-    public static function check(iterable $accounts, string $caption, array $captions, ?array $media, array $options = []): void
+    public static function check(iterable $accounts, string $caption, array $captions, ?array $media, array $options = [], bool $story = false): void
     {
-        $problems = self::problems($accounts, $caption, $captions, $media, $options);
+        $problems = self::problems($accounts, $caption, $captions, $media, $options, $story);
 
         if ($problems !== []) {
             throw new PublishPreflightFailed($problems);
@@ -54,7 +54,7 @@ final class PublishPreflight
      * @param  array<string, array<string, mixed>>  $options
      * @return list<array{account_id: string, platform: string, code: string, reason: string}>
      */
-    public static function problems(iterable $accounts, string $caption, array $captions, ?array $media, array $options = []): array
+    public static function problems(iterable $accounts, string $caption, array $captions, ?array $media, array $options = [], bool $story = false): array
     {
         $kinds = array_map(fn ($m) => self::kind((string) ($m['url'] ?? '')), $media ?? []);
         $videos = count(array_filter($kinds, fn ($k) => $k === 'video'));
@@ -63,7 +63,7 @@ final class PublishPreflight
 
         $problems = [];
         $pinterestSeen = 0;
-        $instagram = [];
+        $instagram = null;
 
         foreach ($accounts as $account) {
             $platform = $account->platform->value;
@@ -107,8 +107,10 @@ final class PublishPreflight
             }
 
             if ($platform === 'instagram') {
-                $instagram[] = $own;
-                if (InstagramExtras::differ($instagram)) {
+                // What each would send: the relay takes one set for the whole post.
+                $extras = InstagramExtras::comparable($own, $media ?? [], $story);
+                $instagram ??= $extras;
+                if ($extras !== $instagram) {
                     $add('media_spec', 'Instagram accounts in one post share the same tags, co-authors and location. Make them the same, or send this account in a separate post.');
                 }
             }

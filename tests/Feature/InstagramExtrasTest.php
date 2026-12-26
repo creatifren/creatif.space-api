@@ -114,3 +114,25 @@ it('keeps the old tags when the rest of the edit is refused', function () {
     $this->patchJson("/api/v1/social-posts/{$id}", ['options' => [$this->ig->ulid => ['collaborators' => ['c']]], 'account_ids' => ['nobody']])->assertStatus(422);
     $this->getJson("/api/v1/social-posts/{$id}")->assertJsonPath('data.targets.0.instagram.collaborators', ['b']);
 });
+
+it('compares what the accounts would send, not what is stored', function () {
+    $other = SocialAccount::factory()->for($this->user)->create(['platform' => 'instagram', 'provider' => 'outstand', 'provider_account_id' => 'out_ig2']);
+    $ids = ['account_ids' => [$this->ig->ulid, $other->ulid]];
+    ($this->send)([], [...$ids, 'options' => [$this->ig->ulid => ['collaborators' => ['a', 'b']], $other->ulid => ['collaborators' => ['b', 'a']]]])->assertCreated();
+    // The fake relay gives every post the same id.
+    SocialPost::query()->forceDelete();
+    ($this->send)(['collaborators' => ['a']], [...$ids, 'type' => 'story', 'media' => [$this->photos[0]]])->assertCreated();
+    SocialPost::query()->forceDelete();
+
+    // The tagged photo is gone: neither account has anything to send.
+    $id = ($this->send)(['user_tags' => [['username' => 'a', 'x' => 0.1, 'y' => 0.1]]], [...$ids, 'draft' => true])->assertCreated()->json('data.id');
+    $this->patchJson("/api/v1/social-posts/{$id}", ['media' => [$this->photos[1]]])->assertOk();
+    $this->postJson("/api/v1/social-posts/{$id}/send")->assertOk();
+});
+
+it('says so before the client is asked, not after their yes', function () {
+    $other = SocialAccount::factory()->for($this->user)->create(['platform' => 'instagram', 'provider' => 'outstand', 'provider_account_id' => 'out_ig2']);
+    $id = ($this->send)(['collaborators' => ['a']], ['account_ids' => [$this->ig->ulid, $other->ulid], 'draft' => true])->assertCreated()->json('data.id');
+    $this->postJson("/api/v1/social-posts/{$id}/send", ['approval' => 'client', 'scheduled_at' => now()->addDays(3)->toIso8601String()])->assertStatus(422);
+    expect(SocialPost::query()->where('ulid', $id)->sole()->status->value)->toBe('draft');
+});

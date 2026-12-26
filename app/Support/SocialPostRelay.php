@@ -242,7 +242,7 @@ class SocialPostRelay
             }
         }
 
-        PublishPreflight::check($accounts, (string) $post->caption, $captions, $post->media, $resolved);
+        PublishPreflight::check($accounts, (string) $post->caption, $captions, $post->media, $resolved, $post->type === 'story');
     }
 
     /**

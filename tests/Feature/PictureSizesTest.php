@@ -69,7 +69,10 @@ it('says so when a size could not be stored, and leaves nothing behind', functio
 });
 
 it('reads the picture’s real size, not the one told at upload', function () {
-    $file = ($this->photo)(8000, 6300);
-    $file->update(['width' => 100, 'height' => 100]);
-    ($this->ask)($file, ['sizes' => ['feed']])->assertStatus(422)->assertJsonValidationErrors('file');
+    $file = ($this->photo)(100, 100);
+    // Only the header says 8000 × 6300: nothing that large is ever drawn here.
+    $png = (string) Storage::disk($file->disk)->get($file->path);
+    $head = 'IHDR'.pack('N2', 8000, 6300).substr($png, 24, 5);
+    Storage::disk($file->disk)->put($file->path, substr($png, 0, 12).$head.pack('N', crc32($head)).substr($png, 33));
+    ($this->ask)($file, ['sizes' => ['feed']])->assertStatus(422)->assertJsonValidationErrors(['file' => 'under 50 megapixels']);
 });
