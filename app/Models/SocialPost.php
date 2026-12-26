@@ -301,8 +301,8 @@ class SocialPost extends Model implements WorkspaceOwned
     public function fingerprint(): string
     {
         // A library file by its id: its signed link changes, the picture does not.
-        $media = array_map(fn (array $m): array => collect($m)->map(fn (mixed $v, string $k): mixed => is_string($v) && in_array($k, ['url', 'thumbnail_url'], true)
-            ? (MediaLinks::fileUlid($v) ?? $v) : $v)->all(), $this->media ?? []);
+        $media = array_map(fn (array $m): array => collect($m)->map(fn (mixed $v, string $k): mixed => in_array($k, ['url', 'thumbnail_url'], true)
+            ? (MediaLinks::fileUlid((string) $v) ?? $v) : $v)->all(), $this->media ?? []);
 
         return sha1((string) json_encode([
             $this->caption, $media, $this->type, $this->first_comment, $this->scheduled_at?->getTimestamp(),
