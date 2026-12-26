@@ -300,8 +300,13 @@ class SocialPost extends Model implements WorkspaceOwned
      */
     public function fingerprint(): string
     {
+        // A library file by its id: its signed link changes, the picture does not.
+        $same = fn (mixed $url): mixed => is_string($url) ? (MediaLinks::fileUlid($url) ?? $url) : $url;
+        $media = array_map(fn (mixed $m): mixed => is_array($m)
+            ? [$same($m['url'] ?? null), $same($m['thumbnail_url'] ?? null), array_diff_key($m, ['url' => 0, 'thumbnail_url' => 0])] : $m, $this->media ?? []);
+
         return sha1((string) json_encode([
-            $this->caption, $this->media, $this->type, $this->first_comment, $this->scheduled_at?->getTimestamp(),
+            $this->caption, $media, $this->type, $this->first_comment, $this->scheduled_at?->getTimestamp(),
             $this->loadMissing('targets')->targets->sortBy('social_account_id')->map(fn ($t) => [$t->social_account_id, $t->configuration])->values()->all(),
         ]));
     }

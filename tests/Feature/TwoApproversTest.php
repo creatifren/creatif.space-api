@@ -354,6 +354,7 @@ describe('no answer means yes', function () {
         Cache::lock("social-post:{$post->id}:approve", 60)->get();
         Sleep::fake(syncWithCarbon: true);
         asWho($this->owner)->deleteJson("/api/v1/social-posts/{$post->ulid}")->assertStatus(409);
+        asWho($this->owner)->deleteJson("/api/v1/social-posts/{$post->ulid}/draft")->assertStatus(409);
         expect($post->fresh()->status->value)->toBe('scheduled');
     });
 
