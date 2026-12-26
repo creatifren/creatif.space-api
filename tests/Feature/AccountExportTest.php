@@ -143,7 +143,7 @@ it('includes Insight share links, notification settings and the approval audit â
         ]);
 
     $settings = json_decode($files['notification_settings.json'], true);
-    expect($settings['settings'])->toBe(['problems_email' => false, 'publish_failed' => false, 'push' => true, 'push_events' => ['approved' => true, 'changes' => true, 'post_problem' => true, 'channel' => true, 'credits' => true], 'timezone' => 'Indian/Maldives'])
+    expect($settings['settings'])->toBe(['problems_email' => false, 'publish_failed' => false, 'morning_summary' => true, 'push' => true, 'push_events' => ['approved' => true, 'changes' => true, 'post_problem' => true, 'channel' => true, 'credits' => true, 'morning' => true], 'timezone' => 'Indian/Maldives'])
         ->and(collect($settings['preferences'])->firstWhere('type', 'social.post.failed'))->toBe(['type' => 'social.post.failed', 'email' => false, 'bell' => true]);
 
     $audit = json_decode($files['approval_audit.json'], true);
@@ -162,7 +162,7 @@ it('includes Insight share links, notification settings and the approval audit â
 
 it('includes each link\'s posts â€” a Content Plan\'s by its dates and channels â€” and Spaces metadata, never file bytes or a password', function () {
     // Fixed dates below (Dec 2026 plan / Novâ€“Dec period): pin the clock so they stay in the future.
-    $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-29 12:00:00', 'UTC'));
+    $this->travelTo(CarbonImmutable::parse('2026-11-29 12:00:00', 'UTC'));
     $owner = axWorkspace('a.test');
     $ig = SocialAccount::query()->where('user_id', $owner->id)->firstOrFail();
     $other = SocialAccount::factory()->for($owner)->create(['username' => 'other_channel']);
