@@ -55,7 +55,7 @@ final class ApproverGate
                     ? 'Confirm your email address before deciding on this link.'
                     : 'This link was sent to a different email address. Sign in with that address to decide.',
                 'reason' => 'approver_mismatch',
-                'expected_hint' => $link->approver_email === null ? null : self::hint($link->approver_email),
+                'expected_hint' => self::hintFor($link),
             ], 403));
         }
 
@@ -84,7 +84,7 @@ final class ApproverGate
     {
         return $link->approver_email !== null
             && self::verified($user)
-            && mb_strtolower(trim($user->email)) === $link->approver_email;
+            && $link->isApprover($user->email);
     }
 
     /**
@@ -150,7 +150,7 @@ final class ApproverGate
 
         return [
             'approver_required' => true,
-            'approver_hint' => $link->approver_email === null ? null : self::hint($link->approver_email),
+            'approver_hint' => self::hintFor($link),
             // An old link nobody has decided on yet: the first signed-in person binds it.
             'bind_on_first_decision' => $link->approver_email === null,
             'signed_in' => $user !== null,
@@ -159,6 +159,12 @@ final class ApproverGate
                 && ($link->approver_email === null || self::matches($user, $link)),
             'sign_in_methods' => self::METHODS,
         ];
+    }
+
+    /** Which address to sign in with; none when there are two (either is right). */
+    public static function hintFor(SocialApprovalLink $link): ?string
+    {
+        return $link->approver_email === null || $link->second_approver_email !== null ? null : self::hint($link->approver_email);
     }
 
     /** "dewi@kopi.example" → "d***@k***.example"; never the whole address. */

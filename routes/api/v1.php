@@ -286,6 +286,10 @@ Route::middleware(AcceptBeaconJson::class)->group(function () {
     Route::post('/a/{token}/posts/{post}/retract', [PublicApprovalController::class, 'retract'])
         ->middleware('throttle:30,1')
         ->name('api.v1.approval-links.retract');
+    // "No answer means yes": the approver agrees, or stops it.
+    Route::post('/a/{token}/silent-yes', [PublicApprovalController::class, 'silentYes'])
+        ->middleware('throttle:30,1')
+        ->name('api.v1.approval-links.silent-yes');
     // Group approval (RF-043): every post the client was shown, in one request.
     Route::post('/a/{token}/approve-all', [PublicApprovalController::class, 'approveAll'])
         ->middleware('throttle:10,1')

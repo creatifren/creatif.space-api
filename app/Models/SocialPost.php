@@ -2,13 +2,13 @@
 
 namespace App\Models;
 
-use App\Models\Concerns\HasSampleFlag;
 use App\Casts\UtcDateTime;
 use App\Enums\SocialPostApproval;
 use App\Enums\SocialPostStatus;
 use App\Enums\SocialPostTargetStatus;
 use App\Jobs\AddPublishedPostToSpaces;
 use App\Jobs\PostFirstComment;
+use App\Models\Concerns\HasSampleFlag;
 use App\Models\Contracts\WorkspaceOwned;
 use App\Notifications\SocialPostFailed;
 use App\Services\DemoSocialProvider;
@@ -49,10 +49,10 @@ use Illuminate\Support\Facades\DB;
  */
 class SocialPost extends Model implements WorkspaceOwned
 {
-    use HasSampleFlag;
-
     /** @use HasFactory<SocialPostFactory> */
     use HasFactory;
+
+    use HasSampleFlag;
 
     /** v1.32: the approval value before the current update, and whether this save is an update (not columns). */
     public ?string $approvalBefore = null;
@@ -106,6 +106,8 @@ class SocialPost extends Model implements WorkspaceOwned
             'review_requested_at' => 'datetime',
             // v10.5 Auto DM on comment: {keyword, mode, message, paused_at?}
             'auto_dm' => 'array',
+            // Two approvers: {email, name, at} of the one who said yes already (App\Support\TwoYes).
+            'first_yes' => 'array',
         ];
     }
 
@@ -152,6 +154,10 @@ class SocialPost extends Model implements WorkspaceOwned
         });
         static::updating(function (self $post): void {
             $post->approvalUpdate = true;
+            // A yes was for the post as it was.
+            if ($post->isDirty(['caption', 'media', 'type', 'scheduled_at', 'first_comment', 'approval'])) {
+                $post->setAttribute('first_yes', null);
+            }
             $post->approvalChanging = $post->isDirty('approval');
             $raw = $post->getRawOriginal('approval');
             $post->approvalBefore = $raw instanceof SocialPostApproval ? $raw->value : (is_string($raw) ? $raw : null);

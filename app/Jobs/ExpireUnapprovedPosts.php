@@ -10,6 +10,8 @@ use App\Models\SocialPost;
 use App\Notifications\ApprovalExpired;
 use App\Support\ApprovalDeadline;
 use App\Support\SharePlan;
+use App\Support\SilentYes;
+use App\Support\SocialPostRelay;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -41,8 +43,9 @@ class ExpireUnapprovedPosts implements ShouldQueue
 
     public int $tries = 1;
 
-    public function handle(): void
+    public function handle(?SocialPostRelay $relay = null): void
     {
+        $relay ??= app(SocialPostRelay::class);
         $held = [SocialPostApproval::Awaiting->value, SocialPostApproval::Client->value, SocialPostApproval::Revision->value];
 
         $candidates = SocialPost::query()
@@ -69,13 +72,27 @@ class ExpireUnapprovedPosts implements ShouldQueue
                 continue;
             }
 
+            // Agreed with this client: no answer means yes.
+            $reason = self::REASON;
+            $silent = SilentYes::covers($post, $deadline, $asked[$post->id] ?? null);
+            if ($silent !== null) {
+                try {
+                    SilentYes::approve($post, $silent, $relay);
+
+                    continue;
+                } catch (Throwable $e) {
+                    Log::warning('approval.silent_yes_failed', ['post' => $post->id, 'error' => $e->getMessage()]);
+                    $reason = 'Nobody answered, which means yes here, but the post could not be sent: '.mb_substr($e->getMessage(), 0, 300);
+                }
+            }
+
             // An approval under way holds this lock while the relay answers:
             // left alone, the next run sees what it became.
             $changed = Cache::lock("social-post:{$post->id}:approve", 30)->get(fn (): int => SocialPost::query()->whereKey($post->id)
                 ->where('status', SocialPostStatus::Scheduled->value)
                 ->whereIn('approval', $held)
                 ->whereNull('provider_post_id')
-                ->update(['status' => SocialPostStatus::Failed->value, 'fail_reason' => self::REASON]));
+                ->update(['status' => SocialPostStatus::Failed->value, 'fail_reason' => $reason]));
             if ($changed !== 1) {
                 continue;
             }

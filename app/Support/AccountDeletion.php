@@ -278,6 +278,8 @@ final class AccountDeletion
             ->where(fn ($q) => $q->where('approver_email', $email)->orWhere('approver_user_id', $user->id))
             ->update(['approver_email' => $placeholder, 'approver_user_id' => null, 'ip' => null, 'user_agent' => null]);
         DB::table('social_approval_links')->where('approver_email', $email)->update(['approver_email' => $placeholder]);
+        DB::table('social_approval_links')->where('second_approver_email', $email)->update(['second_approver_email' => $placeholder]);
+        DB::table('social_approval_links')->where('silent_yes_by', $email)->update(['silent_yes_by' => $placeholder]);
         DB::table('approver_login_tokens')->where('email', $email)->delete();
 
         app(Analytics::class)->deletePerson($user->ulid);

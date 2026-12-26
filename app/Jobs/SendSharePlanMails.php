@@ -106,7 +106,16 @@ class SendSharePlanMails implements ShouldQueue
         if ($waiting->isEmpty()) {
             return;
         }
-        $email = (string) $link->approver_email;
+        // Two approvers hear the same; the reminder skips who said yes already.
+        $emails = array_values(array_filter([$link->approver_email, $link->second_approver_email]));
+        $tell = function (callable $mail) use ($emails): void {
+            foreach ($emails as $to) {
+                $notification = $mail($to);
+                if ($notification !== null) {
+                    Notification::route('mail', $to)->notify($notification);
+                }
+            }
+        };
         // Long enough since the first of these posts was sent, or one is about to go out.
         $ready = fn (Collection $posts): bool => $posts->contains(fn (SocialPost $p) => ! isset($asked[$p->id])
             || $asked[$p->id]->lte($now->subMinutes(self::GROUP_MINUTES))
@@ -114,7 +123,7 @@ class SendSharePlanMails implements ShouldQueue
         $soonest = fn (Collection $posts): CarbonImmutable => $posts->map($deadline)->sortBy(fn (CarbonImmutable $d) => $d->getTimestamp())->first();
 
         // Waiting again only because they took their own yes (or request) back.
-        $own = $this->takenBack($email, $waiting, $asked);
+        $own = $this->takenBack($emails, $waiting, $asked);
         $news = $waiting->reject(fn (SocialPost $p) => isset($own[$p->id]))->values();
 
         // 1. Invite, once. (Nothing new for them: only the reminder below.)
@@ -125,7 +134,7 @@ class SendSharePlanMails implements ShouldQueue
             $claimed = SocialApprovalLink::query()->whereKey($link->id)->whereNull('reminded_at')
                 ->update(['reminded_at' => $now, 'last_reminded_at' => $now]);
             if ($claimed === 1) {
-                Notification::route('mail', $email)->notify(new SharePlanInvite($link, $waiting->count(), $soonest($waiting)));
+                $tell(fn () => new SharePlanInvite($link, $waiting->count(), $soonest($waiting)));
             }
 
             return;
@@ -150,7 +159,7 @@ class SendSharePlanMails implements ShouldQueue
                 ->update(['last_reminded_at' => $now]);
             if ($claimed === 1) {
                 Cache::increment(self::capKey($link, $now));
-                Notification::route('mail', $email)->notify(new SharePlanDigest($link, $new->count()));
+                $tell(fn () => new SharePlanDigest($link, $new->count()));
             }
         }
 
@@ -180,7 +189,11 @@ class SendSharePlanMails implements ShouldQueue
             'share-plan-remind:'.(isset($own[$p->id], $asked[$p->id]) && $asked[$p->id]->isAfter($deadline($p)->subHours(self::REMIND_HOURS)) ? 'again:' : '').$p->id.':'.$deadline($p)->getTimestamp(), 1, now()->addDays(9)))->values();
 
         if ($due->isNotEmpty()) {
-            Notification::route('mail', $email)->notify(new SharePlanDeadlineReminder($link, $due->all(), $soonest($due)));
+            $tell(function (string $to) use ($link, $due, $soonest): ?SharePlanDeadlineReminder {
+                $theirs = $due->reject(fn (SocialPost $p) => ($p->first_yes['email'] ?? null) === $to)->values();
+
+                return $theirs->isEmpty() ? null : new SharePlanDeadlineReminder($link, $theirs->all(), $soonest($theirs));
+            });
         }
     }
 
@@ -188,17 +201,18 @@ class SendSharePlanMails implements ShouldQueue
      * Posts waiting since the approver took their own answer back, and not
      * sent again or moved by the owner after that.
      *
+     * @param  list<string>  $emails
      * @param  Collection<int, SocialPost>  $waiting
      * @param  array<int, CarbonImmutable>  $asked
      * @return array<int, true> by post id
      */
-    private function takenBack(string $email, Collection $waiting, array $asked): array
+    private function takenBack(array $emails, Collection $waiting, array $asked): array
     {
         $own = [];
         SocialApprovalDecision::query()->toBase()
             ->whereIn('social_post_id', $waiting->pluck('id'))
             ->where('decision', SocialApprovalDecision::RETRACTED)
-            ->where('approver_email', $email)
+            ->whereIn('approver_email', $emails)
             ->groupBy('social_post_id')
             ->selectRaw('social_post_id, max(created_at) as at')
             ->get()
@@ -261,7 +275,7 @@ class SendSharePlanMails implements ShouldQueue
             ->whereNotNull('social_posts.scheduled_at')
             ->where('social_posts.scheduled_at', '>', UtcDateTime::bind(now()))
             ->orderBy('social_posts.scheduled_at')
-            ->get(['social_posts.id', 'social_posts.ulid', 'social_posts.caption', 'social_posts.scheduled_at', 'social_posts.created_at', 'social_posts.raw_payload']);
+            ->get(['social_posts.id', 'social_posts.ulid', 'social_posts.caption', 'social_posts.scheduled_at', 'social_posts.created_at', 'social_posts.raw_payload', 'social_posts.first_yes']);
 
         // Held for another client on the same post: not theirs to answer.
         return $posts->filter(fn (SocialPost $p) => SharePlan::mayAnswer($link, $p))->values();

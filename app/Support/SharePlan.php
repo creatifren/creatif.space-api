@@ -63,6 +63,7 @@ final class SharePlan
                 'title' => $isLabel ? null : ('@'.ltrim((string) $target->username, '@')),
                 'client_name' => $isLabel ? $target->name : null,
                 'approver_email' => self::approverEmail($target),
+                'second_approver_email' => self::secondEmail($target),
                 'reminders_enabled' => false,
             ]);
             $link->forceFill(['is_demo' => (bool) ($target->getAttributes()['is_demo'] ?? false)])->saveQuietly();
@@ -163,7 +164,9 @@ final class SharePlan
 
     private static function isApprover(ClientLabel $label, ?string $email): bool
     {
-        return mb_strtolower(trim((string) $label->approver_email)) === mb_strtolower(trim((string) $email));
+        $email = mb_strtolower(trim((string) $email));
+
+        return $email !== '' && in_array($email, [mb_strtolower(trim((string) $label->approver_email)), mb_strtolower(trim((string) $label->second_approver_email))], true);
     }
 
     /** Kept in a held post's raw_payload (empty until the relay has it): the client a connected app held it for. */
@@ -286,6 +289,17 @@ final class SharePlan
             ->orderBy('client_labels.id')->value('approver_email');
     }
 
+    /** A label's second approver, when it is somebody else than the first. */
+    public static function secondEmail(ClientLabel|SocialAccount $target): ?string
+    {
+        if (! $target instanceof ClientLabel) {
+            return null;
+        }
+        $second = mb_strtolower(trim((string) $target->second_approver_email));
+
+        return $second === '' || $target->approver_email === null || $second === mb_strtolower(trim($target->approver_email)) ? null : $second;
+    }
+
     /**
      * Keep the link in step with its label or account (slug, approver, name).
      *
@@ -299,6 +313,13 @@ final class SharePlan
         }
         $isLabel = $target instanceof ClientLabel;
         $email = self::approverEmail($target) ?? ($approver ? null : $link->approver_email);
+        $second = $email === null ? null : self::secondEmail($target);
+        // The old second approver may still hold the address too.
+        $dropped = $link->second_approver_email !== null && $second !== $link->second_approver_email;
+        if ($dropped && $email === $link->approver_email) {
+            $token = Str::random(40);
+            $link->forceFill(['token' => $token, 'token_hash' => SocialApprovalLink::hashToken($token), 'calendar_version' => $link->calendarVersion() + 1]);
+        }
         if ($email !== $link->approver_email) {
             if ($link->approver_email !== null) {
                 // The one who had it may still have the old address (/a/{token}, the
@@ -323,6 +344,9 @@ final class SharePlan
         $link->forceFill([
             'slug' => $isLabel ? $target->slug : $target->share_slug,
             'approver_email' => $email,
+            'second_approver_email' => $second,
+            // "No answer means yes" was agreed with one person, on the owner's offer.
+            ...($email !== null && $email === ($link->getAttributes()['silent_yes_by'] ?? null) && $second === null && $isLabel && ($target->getAttributes()['silent_yes'] ?? false) ? [] : ['silent_yes_at' => null, 'silent_yes_by' => null]),
             'client_name' => $isLabel ? $target->name : $link->client_name,
         ])->save();
     }
@@ -438,6 +462,8 @@ final class SharePlan
             'ask_for_approval' => self::asks($link),
             'answer_hours' => $link->answerHours(),
             'approver_email' => $link->approver_email,
+            'second_approver_email' => $link->second_approver_email,
+            'silent_yes' => SilentYes::toArray($link),
             'label_id' => $link->clientLabel?->ulid,
             'account_ids' => SocialAccount::query()->whereIn('id', self::accountIds($link))->orderBy('id')->pluck('ulid')->all(),
             'counts' => PlanScope::counts($link),

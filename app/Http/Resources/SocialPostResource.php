@@ -4,6 +4,7 @@ namespace App\Http\Resources;
 
 use App\Enums\SocialPostStatus;
 use App\Enums\SocialPostTargetStatus;
+use App\Jobs\PostFirstComment;
 use App\Models\SocialPost;
 use App\Models\SocialPostTarget;
 use App\Support\ClientBadges;
@@ -12,6 +13,7 @@ use App\Support\Media\PostMediaVariants;
 use App\Support\PostDelivery;
 use App\Support\PostSpaces;
 use App\Support\PublishFailure;
+use App\Support\TwoYes;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -57,6 +59,8 @@ class SocialPostResource extends JsonResource
             'sample' => (bool) $this->is_demo,
             'approval_by' => $this->approval_by,
             'approval_at' => $this->approval_at,
+            // Two approvers: who said yes already; it waits for the other one.
+            'first_yes' => TwoYes::shown($this->resource, null),
             // A draft the owner shows the client on a Content Plan.
             'for_review' => ($this->resource->getAttributes()['review_requested_at'] ?? null) !== null,
             // "Created by" in the post's history (RF-040): the account that
@@ -112,7 +116,7 @@ class SocialPostResource extends JsonResource
     /** Where this account's first comment stands; null when the post has none or the network takes none. */
     private static function firstComment(SocialPost $post, SocialPostTarget $target): ?string
     {
-        if (trim((string) $post->first_comment) === '' || ! in_array($target->account?->platform?->value, \App\Jobs\PostFirstComment::NETWORKS, true)) {
+        if (trim((string) $post->first_comment) === '' || ! in_array($target->account?->platform?->value, PostFirstComment::NETWORKS, true)) {
             return null;
         }
 

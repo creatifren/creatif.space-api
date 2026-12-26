@@ -31,7 +31,9 @@ use App\Support\PublicFooter;
 use App\Support\PublishFailure;
 use App\Support\ScheduleHorizon;
 use App\Support\SharePlan;
+use App\Support\SilentYes;
 use App\Support\SocialPostRelay;
+use App\Support\TwoYes;
 use App\Support\Workspace;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\JsonResponse;
@@ -119,6 +121,8 @@ class PublicApprovalController extends Controller
             ...PublicFooter::fields($link->user),
             // Who may decide, and whether the person looking can.
             'approver' => ApproverGate::viewer($request, $link),
+            // "No answer means yes": offered by the owner, agreed by the approver.
+            'silent_yes' => SilentYes::toArray($link),
             // Content Plan: the scope (null on a fixed-list link), the
             // channels to filter by, the filters applied, and per-state counts.
             'kind' => $link->isScoped() ? 'plan' : 'list',
@@ -207,7 +211,7 @@ class PublicApprovalController extends Controller
 
         // The same decision again (a retry, a beacon after the fetch, a
         // double tap) is answered with where the post stands, not refused.
-        if ($this->sameDecision($socialPost, $validated, $points)) {
+        if ($this->sameDecision($socialPost, $validated, $points, $approver)) {
             return $this->current($socialPost);
         }
 
@@ -242,6 +246,19 @@ class PublicApprovalController extends Controller
             $validated['decision'] === 'approve' ? SocialApprovalDecision::APPROVED : SocialApprovalDecision::CHANGES_REQUESTED);
 
         if ($validated['decision'] === 'approve') {
+            // Two approvers: the first yes is kept, the post waits for the other one.
+            $first = TwoYes::take($socialPost, $approver, $name);
+            if ($first !== null) {
+                $note = trim((string) ($validated['note'] ?? ''));
+                if ($note !== '') {
+                    SocialPostComment::create(['social_post_id' => $socialPost->id, 'author_name' => $name, 'role' => 'APPROVER', 'body' => $note]);
+                }
+                ApproverGate::record($request, $link, $socialPost, SocialApprovalDecision::APPROVED, $approver, $name, $source, $note !== '' ? $note : null);
+
+                return $this->current($socialPost);
+            }
+            $own = $name;
+            $name = self::bothNames($socialPost, $name);
             $outcome = $this->approveFor($link, $socialPost, $name, $relay);
             if ($outcome === false) {
                 // Someone else's request won the race: the same yes is fine.
@@ -256,12 +273,12 @@ class PublicApprovalController extends Controller
             if ($note !== '') {
                 SocialPostComment::create([
                     'social_post_id' => $socialPost->id,
-                    'author_name' => $name,
+                    'author_name' => $own,
                     'role' => 'APPROVER',
                     'body' => $note,
                 ]);
             }
-            ApproverGate::record($request, $link, $socialPost, SocialApprovalDecision::APPROVED, $approver, $name, $source, $note !== '' ? $note : null);
+            ApproverGate::record($request, $link, $socialPost, SocialApprovalDecision::APPROVED, $approver, $own, $source, $note !== '' ? $note : null);
             // A post held for its slot already told the owner (HELD).
             if (! SocialPostRelay::heldForLater($socialPost->refresh())) {
                 $link->user->notify(new SocialPostDecided($link, SocialPostDecided::APPROVED, $name, 1, $socialPost));
@@ -299,10 +316,10 @@ class PublicApprovalController extends Controller
      * @param  array<string, mixed>  $validated
      * @param  list<array{slide: int, x: float, y: float, text: string, file: string|null}>|null  $points
      */
-    private function sameDecision(SocialPost $post, array $validated, ?array $points = null): bool
+    private function sameDecision(SocialPost $post, array $validated, ?array $points = null, ?User $approver = null): bool
     {
         if ($validated['decision'] === 'approve') {
-            return $post->approval === SocialPostApproval::Approved;
+            return $post->approval === SocialPostApproval::Approved || ($post->held() && TwoYes::gave($post, $approver));
         }
 
         if ($post->approval !== SocialPostApproval::Revision) {
@@ -360,14 +377,14 @@ class PublicApprovalController extends Controller
             ->orderBy('scheduled_at')
             ->get()
             // Free: only what is inside the scheduling window yet.
-            ->filter(fn (SocialPost $p) => PlanScope::decidability($link, $p)['decidable'])
+            ->filter(fn (SocialPost $p) => PlanScope::decidability($link, $p)['decidable'] && ! TwoYes::gave($p, $approver))
             ->values();
 
         if ($eligible->isEmpty()) {
             // Approve-all again, once everything it named is approved: the
             // same answer as the first time, nothing sent twice.
             $named = PlanScope::posts($link)->whereIn('ulid', array_unique($validated['post_ids']))->get();
-            if ($named->isNotEmpty() && $named->every(fn (SocialPost $p) => $p->approval === SocialPostApproval::Approved)) {
+            if ($named->isNotEmpty() && $named->every(fn (SocialPost $p) => $p->approval === SocialPostApproval::Approved || TwoYes::gave($p, $approver))) {
                 $posts = PlanScope::posts($link)->with(['targets.account', 'comments.replies'])->orderBy('scheduled_at')->get();
 
                 return response()->json(['data' => [
@@ -394,10 +411,18 @@ class PublicApprovalController extends Controller
 
         $results = [];
         $approved = 0;
+        $shown = $name;
         $deferred = false;
         $started = microtime(true);
         foreach ($eligible as $post) {
             $defer = microtime(true) - $started >= self::$syncBudget;
+            if ($post->scheduled_at !== null && TwoYes::take($post, $approver, $shown) !== null) {
+                ApproverGate::record($request, $link, $post, SocialApprovalDecision::APPROVED, $approver, $shown);
+                $results[] = ['id' => $post->ulid, 'approved' => true, 'message' => null];
+
+                continue;
+            }
+            $name = self::bothNames($post, $shown);
             $outcome = $this->approveFor($link, $post, $name, $relay, $defer);
             $deferred = $deferred || ($defer && $outcome === true);
             $results[] = [
@@ -407,7 +432,7 @@ class PublicApprovalController extends Controller
             ];
             $approved += $outcome === true ? 1 : 0;
             if ($outcome === true) {
-                ApproverGate::record($request, $link, $post, SocialApprovalDecision::APPROVED, $approver, $name);
+                ApproverGate::record($request, $link, $post, SocialApprovalDecision::APPROVED, $approver, $shown);
                 ProductEvents::approvalDecision($link, $post, 'approved');
             }
         }
@@ -529,6 +554,15 @@ class PublicApprovalController extends Controller
         $socialPost = PlanScope::posts($link)->where('ulid', $post)->firstOrFail();
         $was = $socialPost->approval;
 
+        // Two approvers: only their own first yes to take back; nothing went anywhere yet.
+        if ($socialPost->status === SocialPostStatus::Scheduled && $socialPost->held() && TwoYes::gave($socialPost, $approver)) {
+            TwoYes::forget($socialPost);
+            SocialPostComment::create(['social_post_id' => $socialPost->id, 'author_name' => $name, 'role' => 'APPROVER', 'body' => 'Approval taken back.']);
+            ApproverGate::record($request, $link, $socialPost, SocialApprovalDecision::RETRACTED, $approver, $name);
+
+            return $this->current($socialPost);
+        }
+
         if ($socialPost->status !== SocialPostStatus::Scheduled
             || ! in_array($was, [SocialPostApproval::Approved, SocialPostApproval::Revision], true)) {
             return response()->json(['message' => 'This post has already gone out — it cannot be taken back.'], 422);
@@ -585,6 +619,28 @@ class PublicApprovalController extends Controller
         return response()->json(['data' => $comment->toPublicArray()], 201);
     }
 
+    /** "No answer means yes": the approver agrees, or stops it (SilentYes). */
+    public function silentYes(Request $request, string $token): JsonResponse
+    {
+        $link = $this->resolve($token);
+        if ($link instanceof JsonResponse) {
+            return $link;
+        }
+        $approver = ApproverGate::authorize($request, $link);
+        $agree = $request->validate(['agree' => ['required', 'boolean']])['agree'];
+        if ($agree && ! SilentYes::offered($link)) {
+            return response()->json(['message' => 'This is not offered on this plan.', 'reason' => 'not_offered'], 422);
+        }
+        if ((bool) $agree !== SilentYes::agreed($link)) {
+            $link->forceFill([
+                'silent_yes_at' => $agree ? now() : null,
+                'silent_yes_by' => $agree ? mb_strtolower(trim($approver->email)) : null,
+            ])->save();
+        }
+
+        return response()->json(['data' => SilentYes::toArray($link)]);
+    }
+
     /**
      * Sign in by email: a one-time link (15 minutes, single use) that signs
      * in — or creates — the account for that address and returns to the
@@ -607,6 +663,14 @@ class PublicApprovalController extends Controller
         return response()->json([
             'message' => 'If that address can approve this link, a sign-in link is on its way. It works once, for 15 minutes.',
         ], 202);
+    }
+
+    /** "Dewi and Budi" once both said yes. */
+    private static function bothNames(SocialPost $post, string $name): string
+    {
+        $first = TwoYes::shown($post, null)['name'] ?? null;
+
+        return $first === null ? $name : mb_substr("{$first} and {$name}", 0, 120);
     }
 
     /** What the approver typed, else their account name. */
@@ -685,6 +749,8 @@ class PublicApprovalController extends Controller
             'approval' => $post->approval?->value,
             'approval_by' => $post->approval_by,
             'approval_at' => $post->approval_at?->toIso8601String(),
+            // Two approvers: who said yes already; the post waits for the other one.
+            'first_yes' => TwoYes::shown($post, ApproverGate::sessionUser(request())),
             'targets' => $post->targets->map(fn ($t) => [
                 'platform' => $t->account->platform,
                 'username' => $t->account->username,
