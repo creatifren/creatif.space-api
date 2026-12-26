@@ -648,6 +648,7 @@ Route::middleware(['auth:sanctum,mcp', EnforceTokenScope::class, EnsureNotPendin
         ->middleware('throttle:120,1')
         ->name('api.v1.client-labels.show');
     Route::post('/client-labels/{clientLabel}/ideas', [IdeasController::class, 'store'])
+        ->middleware('throttle:30,1')
         ->name('api.v1.client-labels.ideas');
     Route::patch('/client-labels/{clientLabel}', [ClientLabelController::class, 'update'])
         ->middleware('throttle:60,1')

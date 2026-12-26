@@ -467,6 +467,12 @@ class SocialApprovalController extends Controller
             return response()->json(['message' => 'A link needs at least one post — revoke it instead.'], 422);
         }
 
+        // A client's own plan is answered by that client's approver: changed on the client, in one place.
+        if ($link->kind === SocialApprovalLink::KIND_LABEL && isset($validated['approver_email']) && (string) $link->clientLabel?->approver_email !== ''
+            && mb_strtolower(trim($validated['approver_email'])) !== mb_strtolower((string) $link->clientLabel?->approver_email)) {
+            throw ValidationException::withMessages(['approver_email' => 'This is the client’s own plan. Change the approver on the client.']);
+        }
+
         DB::transaction(function () use ($request, $link, $validated, $add, $remove, $scope): void {
             $fields = array_intersect_key($validated, array_flip(['title', 'client_name', 'approver_email']));
             if (array_key_exists('client_id', $validated)) {

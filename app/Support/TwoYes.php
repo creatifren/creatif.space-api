@@ -17,9 +17,10 @@ use Illuminate\Support\Facades\DB;
  * SocialPostTarget).
  *
  * On a client's own plan that client's two count; on any other link, the two of
- * the client who approves the post first (SharePlan::askingLabel), so a yes by
- * one of them elsewhere still waits for the other. Somebody else the owner
- * picked for a post, and the owner in the app, decide as before.
+ * a client who has two on the post's accounts, so a yes by one of them
+ * elsewhere still waits for the other. Somebody else the owner picked for a
+ * post, another client on the same account, and the owner in the app, decide as
+ * before.
  */
 final class TwoYes
 {
@@ -28,7 +29,8 @@ final class TwoYes
     {
         $own = $link->kind === SocialApprovalLink::KIND_LABEL ? $link->clientLabel : null;
 
-        return $own !== null && self::pair($own) !== null ? $own : SharePlan::askingLabel($post);
+        return $own !== null && self::pair($own) !== null ? $own
+            : SharePlan::askingLabels($post)->first(fn (ClientLabel $l) => self::pair($l) !== null);
     }
 
     /** @return array{0: string, 1: string}|null the two addresses, lower-cased */

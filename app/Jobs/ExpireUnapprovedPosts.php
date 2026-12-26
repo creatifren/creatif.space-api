@@ -11,7 +11,6 @@ use App\Notifications\ApprovalExpired;
 use App\Support\ApprovalDeadline;
 use App\Support\SharePlan;
 use App\Support\SilentYes;
-use App\Support\SocialPostRelay;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -43,9 +42,8 @@ class ExpireUnapprovedPosts implements ShouldQueue
 
     public int $tries = 1;
 
-    public function handle(?SocialPostRelay $relay = null): void
+    public function handle(): void
     {
-        $relay ??= app(SocialPostRelay::class);
         $held = [SocialPostApproval::Awaiting->value, SocialPostApproval::Client->value, SocialPostApproval::Revision->value];
 
         $candidates = SocialPost::query()
@@ -72,22 +70,20 @@ class ExpireUnapprovedPosts implements ShouldQueue
                 continue;
             }
 
-            // Agreed with this client: no answer means yes. A send that fails is
-            // tried again, about every half hour, until an hour before its time.
-            $silent = SilentYes::covers($post);
-            if ($silent !== null) {
-                try {
-                    if (Cache::add("silent-yes:{$post->id}:{$post->scheduled_at->getTimestamp()}", 1, now()->addMinutes(28))) {
-                        SilentYes::approve($post, $silent, $relay);
-                    }
-
+            // Agreed with this client: no answer means yes. An answer being
+            // sent holds the same lock; the next run sees what it became.
+            $lock = Cache::lock("social-post:{$post->id}:approve", 30);
+            if (! $lock->get()) {
+                continue;
+            }
+            try {
+                if (SilentYes::approve($post)) {
                     continue;
-                } catch (Throwable $e) {
-                    Log::warning('approval.silent_yes_failed', ['post' => $post->id, 'error' => $e->getMessage()]);
-                    if ($post->scheduled_at->isAfter(now()->addHour())) {
-                        continue;
-                    }
                 }
+            } catch (Throwable $e) {
+                Log::warning('approval.silent_yes_failed', ['post' => $post->id, 'error' => $e->getMessage()]);
+            } finally {
+                $lock->release();
             }
 
             // An approval under way holds this lock while the relay answers:

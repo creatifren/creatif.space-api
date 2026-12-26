@@ -135,8 +135,9 @@ class SendSharePlanMails implements ShouldQueue
             $claimed = SocialApprovalLink::query()->whereKey($link->id)->whereNull('reminded_at')
                 ->update(['reminded_at' => $now, 'last_reminded_at' => $now]);
             if ($claimed === 1) {
+                $about = SilentYes::about($link, $waiting, $deadline);
                 $tell(fn () => new SharePlanInvite($link, $waiting->count(), $soonest($waiting)));
-                SilentYes::tell($link, $waiting, $deadline);
+                SilentYes::tell($link, $about);
             }
 
             return;
@@ -161,8 +162,9 @@ class SendSharePlanMails implements ShouldQueue
                 ->update(['last_reminded_at' => $now]);
             if ($claimed === 1) {
                 Cache::increment(self::capKey($link, $now));
+                $about = SilentYes::about($link, $new, $deadline);
                 $tell(fn () => new SharePlanDigest($link, $new->count()));
-                SilentYes::tell($link, $new, $deadline);
+                SilentYes::tell($link, $about);
             }
         }
 
@@ -192,12 +194,13 @@ class SendSharePlanMails implements ShouldQueue
             'share-plan-remind:'.(isset($own[$p->id], $asked[$p->id]) && $asked[$p->id]->isAfter($deadline($p)->subHours(self::REMIND_HOURS)) ? 'again:' : '').$p->id.':'.$deadline($p)->getTimestamp(), 1, now()->addDays(9)))->values();
 
         if ($due->isNotEmpty()) {
+            $about = SilentYes::about($link, $due, $deadline);
             $tell(function (string $to) use ($link, $due, $soonest): ?SharePlanDeadlineReminder {
                 $theirs = $due->reject(fn (SocialPost $p) => ($p->first_yes['email'] ?? null) === $to)->values();
 
                 return $theirs->isEmpty() ? null : new SharePlanDeadlineReminder($link, $theirs->all(), $soonest($theirs));
             });
-            SilentYes::tell($link, $due, $deadline);
+            SilentYes::tell($link, $about);
         }
     }
 

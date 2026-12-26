@@ -1,10 +1,12 @@
 <?php
 
 use App\Jobs\ExpireUnapprovedPosts;
+use App\Jobs\SendApprovedHeldPosts;
 use App\Jobs\SendSharePlanMails;
 use App\Models\Handle;
 use App\Models\SocialAccount;
 use App\Models\SocialApprovalDecision;
+use App\Models\SocialApprovalLink;
 use App\Models\SocialPost;
 use App\Models\User;
 use App\Notifications\SharePlanDeadlineReminder;
@@ -13,9 +15,11 @@ use App\Notifications\SharePlanInvite;
 use App\Support\AccountDeletion;
 use App\Support\Credits;
 use App\Support\SharePlan;
+use App\Support\SilentYes;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Notifications\AnonymousNotifiable;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
 
@@ -105,6 +109,21 @@ describe('two approvers', function () {
         $other->accounts()->sync([$this->account->id]);
         says($this->dewi, $post = duaPost())->assertOk();
         expect($post->fresh()->approval->value)->toBe('client');
+    });
+
+    it('holds on the account’s own link, when another client comes first by name', function () {
+        $other = $this->owner->clientLabels()->create(['name' => 'Aaa', 'color' => '#C4A27A', 'approver_email' => 'dewi@kopi.test']);
+        $other->accounts()->sync([$this->account->id]);
+        $this->link = SharePlan::linkFor($this->account);
+        $this->link->forceFill(['approver_email' => 'dewi@kopi.test'])->save();
+        says($this->dewi, $post = duaPost())->assertOk();
+        expect($post->fresh()->approval->value)->toBe('client');
+    });
+
+    it('stays two different people on every path', function () {
+        asWho($this->owner)->patchJson('/api/v1/client-labels/'.$this->label->ulid, ['approver_email' => 'BUDI@kopi.test'])->assertStatus(422);
+        asWho($this->owner)->postJson('/api/v1/client-labels', ['name' => 'B', 'color' => '#C4A27A', 'second_approver_email' => 'x@kopi.test'])->assertStatus(422);
+        asWho($this->owner)->patchJson('/api/v1/social-approval-links/'.$this->link->ulid, ['approver_email' => 'new@kopi.test'])->assertStatus(422);
     });
 
     it('asks both again after a new time, and forgets nothing written meanwhile', function () {
@@ -220,6 +239,17 @@ describe('no answer means yes', function () {
             test()->travelTo(CarbonImmutable::parse('2026-11-13 10:05', 'Asia/Jakarta'));
             (new ExpireUnapprovedPosts)->handle();
         }],
+        'a change was asked for once' => [function (SocialPost $p) {
+            says(test()->dewi, $p, ['decision' => 'revise', 'reason' => 'Not this price'])->assertOk();
+            asWho(test()->owner)->patchJson("/api/v1/social-posts/{$p->ulid}", ['caption' => 'New beans!'])->assertOk();
+            test()->travel(20)->minutes();
+            (new SendSharePlanMails)->handle();
+        }],
+        'somebody commented' => [fn (SocialPost $p) => says(test()->dewi, $p, ['name' => 'Dewi', 'body' => 'Stop'], 'comments')->assertCreated()],
+        'somebody else is asked on another link' => [function (SocialPost $p) {
+            $link = SocialApprovalLink::create(['user_id' => test()->owner->id, 'title' => 'Nov', 'client_name' => 'Boss', 'approver_email' => 'boss@kopi.test']);
+            $link->posts()->attach($p->id);
+        }],
         'their account is gone' => [fn () => AccountDeletion::purge(test()->dewi->fresh())],
     ]);
 
@@ -234,20 +264,59 @@ describe('no answer means yes', function () {
             ->and($text())->not->toContain('doesn’t go out')->not->toContain('on hold');
     });
 
-    it('tries again when the network refuses, and only then stops', function () {
+    it('tries again when the network refuses, and tells the owner the real reason', function () {
+        setLabel(['silent_yes' => true]);
+        ($this->agree)($this->dewi)->assertOk();
+        Http::swap(new Factory);
+        $busy = true;
+        Http::fake(function () use (&$busy) {
+            return $busy ? Http::response(['message' => 'busy'], 503) : Http::response(['id' => 'sp_1', 'status' => 'scheduled']);
+        });
+        $post = ($this->late)();
+        expect($post->approval->value)->toBe('approved')->and($post->provider_post_id)->toBeNull();
+        app()->call([new SendApprovedHeldPosts, 'handle']);
+        expect($post->fresh()->status->value)->toBe('scheduled');
+        $busy = false;
+        app()->call([new SendApprovedHeldPosts, 'handle']);
+        expect($post->fresh()->provider_post_id)->toBe('sp_1');
+
+        $next = duaPost('2026-11-18 10:00');
+        $this->travel(20)->minutes();
+        (new SendSharePlanMails)->handle();
+        expect($next->fresh()->told)->not->toBeNull();
+        $this->travelTo(CarbonImmutable::parse('2026-11-17 10:01', 'Asia/Jakarta'));
+        (new ExpireUnapprovedPosts)->handle();
+        $busy = true;
+        $this->travelTo(CarbonImmutable::parse('2026-11-18 09:30', 'Asia/Jakarta'));
+        app()->call([new SendApprovedHeldPosts, 'handle']);
+        expect($next->fresh()->status->value)->toBe('failed')->and($next->fresh()->fail_reason)->not->toBe(ExpireUnapprovedPosts::REASON);
+    });
+
+    it('keeps nothing when the post changed while the email was on its way', function () {
         setLabel(['silent_yes' => true]);
         ($this->agree)($this->dewi)->assertOk();
         $post = duaPost();
-        $this->travel(20)->minutes();
-        (new SendSharePlanMails)->handle();
+        $deadline = fn (): CarbonImmutable => CarbonImmutable::parse('2026-11-15 10:00', 'Asia/Jakarta');
+        $about = SilentYes::about($this->link->fresh(), [$post], $deadline);
+        $post->fresh()->update(['caption' => 'Unseen words']);
+        SilentYes::tell($this->link->fresh(), $about);
+        expect($post->fresh()->told)->toBeNull();
+    });
+
+    it('answers a no with the truth when a yes is being sent', function () {
+        $post = duaPost();
         Http::swap(new Factory);
-        Http::fake(fn () => Http::response(['message' => 'busy'], 503));
-        $this->travelTo(CarbonImmutable::parse('2026-11-15 10:01', 'Asia/Jakarta'));
-        (new ExpireUnapprovedPosts)->handle();
-        expect($post->fresh()->status->value)->toBe('scheduled');
-        $this->travelTo(CarbonImmutable::parse('2026-11-16 09:30', 'Asia/Jakarta'));
-        (new ExpireUnapprovedPosts)->handle();
-        expect($post->fresh()->status->value)->toBe('failed')->and($post->fresh()->fail_reason)->toBe(ExpireUnapprovedPosts::REASON);
+        $no = null;
+        Http::fake(function () use ($post, &$no) {
+            // In the middle of the send: the same row, the lock held.
+            $no ??= Cache::lock("social-post:{$post->id}:approve", 5)->get();
+
+            return Http::response(['id' => 'sp_1', 'status' => 'scheduled']);
+        });
+        says($this->dewi, $post)->assertOk();
+        expect($no)->toBeFalse()->and($post->fresh()->approval->value)->toBe('approved');
+        says($this->dewi, $post, ['decision' => 'revise', 'reason' => 'Stop'])->assertStatus(422);
+        expect($post->fresh()->approval->value)->toBe('approved');
     });
 
     it('stops as usual when it should not count', function (Closure $do) {

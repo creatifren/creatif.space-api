@@ -57,11 +57,11 @@ final class Ideas
     public static function ask(Collection $drafts, ClientLabel $label): void
     {
         foreach ($drafts as $draft) {
-            // Asked again after a no; a yes that stands is not asked twice.
-            if (($draft->idea['state'] ?? null) === self::YES && (int) $draft->idea['label'] === $label->id) {
+            // Asked again after a no, or with new words; a yes to these same words is not asked twice.
+            if (($draft->idea['state'] ?? null) === self::YES && (int) $draft->idea['label'] === $label->id && ($draft->idea['text'] ?? null) === $draft->caption) {
                 continue;
             }
-            $draft->forceFill(['idea' => ['state' => self::ASKED, 'label' => $label->id, 'note' => null, 'by' => null, 'at' => CarbonImmutable::now()->toIso8601String()]])->saveQuietly();
+            $draft->forceFill(['idea' => ['state' => self::ASKED, 'text' => $draft->caption, 'label' => $label->id, 'note' => null, 'by' => null, 'at' => CarbonImmutable::now()->toIso8601String()]])->saveQuietly();
         }
     }
 
@@ -69,14 +69,14 @@ final class Ideas
     {
         $note = trim((string) $note);
         $draft->forceFill(['idea' => [
-            'state' => $answer, 'label' => $link->client_label_id, 'note' => $note === '' ? null : mb_substr($note, 0, 500),
-            'by' => $approver->name ?: $approver->email, 'at' => CarbonImmutable::now()->toIso8601String(),
+            'state' => $answer, 'text' => $draft->idea['text'] ?? $draft->caption, 'label' => $link->client_label_id, 'note' => $note === '' ? null : mb_substr($note, 0, 500),
+            'by' => $approver->name ?: explode('@', $approver->email)[0], 'at' => CarbonImmutable::now()->toIso8601String(),
         ]])->saveQuietly();
 
         // The owner hears once, when nothing is left to answer.
         $all = self::on($link->clientLabel);
         if ($answer !== self::ASKED && $all->every(fn (SocialPost $p) => $p->idea['state'] !== self::ASKED)) {
-            $link->user->notify(new IdeasAnswered($link, $approver->name ?: $approver->email,
+            $link->user->notify(new IdeasAnswered($link, $approver->name ?: explode('@', $approver->email)[0],
                 $all->where(fn (SocialPost $p) => $p->idea['state'] === self::YES)->count(), $all->where(fn (SocialPost $p) => $p->idea['state'] === self::NO)->count()));
         }
     }
@@ -98,7 +98,8 @@ final class Ideas
     {
         return [
             'id' => $post->ulid,
-            'text' => (string) $post->caption,
+            // The words they were asked about, not what the draft became since.
+            'text' => (string) ($post->idea['text'] ?? $post->caption),
             'state' => (string) $post->idea['state'],
             'note' => $post->idea['note'] ?? null,
             'channels' => $post->targets->map(fn ($t) => ['platform' => $t->account->platform->value, 'handle' => $t->account->username])->values()->all(),

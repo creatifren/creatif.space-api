@@ -12,11 +12,13 @@ use App\Support\PlanQuota;
 use App\Support\PostingDays;
 use App\Support\ReplyStyle;
 use App\Support\SharePlan;
+use App\Support\SilentYes;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Client labels (prototype v7 · Preferences › Clients, Channels). The owner
@@ -56,6 +58,7 @@ class ClientLabelController extends Controller
         if ($user->clientLabels()->count() >= self::MAX) {
             return response()->json(['message' => 'You have '.self::MAX.' clients — remove one to add another.'], 422);
         }
+        self::requireTwoPeople($validated['approver_email'] ?? null, $validated['second_approver_email'] ?? null);
         // Free: one client (backlog #2, Rizal 20 Nov). Sample labels don't count.
         PlanQuota::requireClientLabelRoom($user);
 
@@ -109,9 +112,7 @@ class ClientLabelController extends Controller
         // One approver is the first: a second alone would leave the plan open to whoever decides first.
         $first = array_key_exists('approver_email', $fields) ? $fields['approver_email'] : $clientLabel->approver_email;
         $second = array_key_exists('second_approver_email', $fields) ? $fields['second_approver_email'] : $clientLabel->second_approver_email;
-        if ($first === null && $second !== null) {
-            return response()->json(['message' => 'Add the first approver too, or remove the second one.', 'errors' => ['approver_email' => ['Add the first approver too, or remove the second one.']]], 422);
-        }
+        self::requireTwoPeople($first, $second);
         $approverBefore = $clientLabel->approver_email;
         $clientLabel->update($fields);
         $approverChanged = $clientLabel->wasChanged('approver_email');
@@ -217,6 +218,17 @@ class ClientLabelController extends Controller
      * @param  array<int, string>  $ulids
      * @return array<int, int>
      */
+    private static function requireTwoPeople(?string $first, ?string $second): void
+    {
+        [$first, $second] = [mb_strtolower(trim((string) $first)), mb_strtolower(trim((string) $second))];
+        if ($second !== '' && $first === '') {
+            throw ValidationException::withMessages(['approver_email' => 'Add the first approver too, or remove the second one.']);
+        }
+        if ($second !== '' && $first === $second) {
+            throw ValidationException::withMessages(['second_approver_email' => 'The second approver is the same person. Use another email address.']);
+        }
+    }
+
     private function ownAccountIds(Request $request, array $ulids): array
     {
         return $request->user()->socialAccounts()->whereIn('ulid', $ulids)->pluck('id')->all();
@@ -247,6 +259,8 @@ class ClientLabelController extends Controller
             'second_approver_email' => $label->second_approver_email,
             'second_approver_name' => $label->second_approver_name,
             'silent_yes' => (bool) $label->silent_yes,
+            // Their approver agreed: a post nobody answers goes out.
+            'silent_yes_agreed' => (bool) $label->silent_yes && ($plan = SharePlan::existing($label)) !== null && SilentYes::agreed($plan),
             'report_email' => $label->report_email,
             // v1.32 Share plan: creatif.space/{handle}/{slug} and its one switch.
             'slug' => $label->slug,

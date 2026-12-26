@@ -36,9 +36,11 @@ use App\Support\SilentYes;
 use App\Support\SocialPostRelay;
 use App\Support\TwoYes;
 use App\Support\Workspace;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\ValidationException;
 use Throwable;
 
@@ -123,7 +125,8 @@ class PublicApprovalController extends Controller
             // Who may decide, and whether the person looking can.
             'approver' => ApproverGate::viewer($request, $link),
             // "No answer means yes": offered by the owner, agreed by the approver.
-            'silent_yes' => SilentYes::toArray($link),
+            // Theirs and the owner's to know, not every visitor's.
+            'silent_yes' => ApproverGate::sessionUser(request()) === null ? null : SilentYes::toArray($link),
             // Ideas to say yes or no to before they are designed; signed in only (a draft is not public).
             'ideas' => ($label = Ideas::label($link)) !== null && ($viewer = ApproverGate::sessionUser($request)) !== null
                 && (ApproverGate::matches($viewer, $link) || Workspace::memberIds($link->user)->contains($viewer->id))
@@ -290,11 +293,27 @@ class PublicApprovalController extends Controller
             }
             ProductEvents::approvalDecision($link, $socialPost, 'approved');
         } else {
-            $socialPost->update([
-                'approval' => SocialPostApproval::Revision,
-                'approval_by' => $name,
-                'approval_at' => now(),
-            ]);
+            // A yes being sent right now holds this lock: a no in that moment
+            // must not be answered "saved" and then written over.
+            try {
+                $taken = Cache::lock("social-post:{$socialPost->id}:approve", 30)->block(10, function () use ($socialPost, $link, $name): bool {
+                    $socialPost->refresh();
+                    if ($socialPost->status !== SocialPostStatus::Scheduled || ! in_array($socialPost->approval, PlanScope::decidableFrom($link), true)) {
+                        return false;
+                    }
+
+                    return $socialPost->update([
+                        'approval' => SocialPostApproval::Revision,
+                        'approval_by' => $name,
+                        'approval_at' => now(),
+                    ]);
+                });
+            } catch (LockTimeoutException) {
+                $taken = false;
+            }
+            if (! $taken) {
+                return response()->json(['message' => 'This post was just approved and is being sent. Reload the page to see where it stands.'], 422);
+            }
             SocialPostComment::create([
                 'social_post_id' => $socialPost->id,
                 'author_name' => $name,
@@ -620,6 +639,8 @@ class PublicApprovalController extends Controller
             'body' => $validated['body'],
             'suggestion' => $parent ? null : ($validated['suggestion'] ?? null),
         ]);
+        // Somebody said something about it: silence no longer counts for this post.
+        SocialPost::query()->whereKey($socialPost->id)->update(['told' => null]);
 
         return response()->json(['data' => $comment->toPublicArray()], 201);
     }
@@ -706,7 +727,7 @@ class PublicApprovalController extends Controller
     {
         $typed = trim((string) $typed);
 
-        return $typed !== '' ? $typed : ($approver->name ?: $approver->email);
+        return $typed !== '' ? $typed : ($approver->name ?: explode('@', $approver->email)[0]);
     }
 
     private function resolve(string $token): SocialApprovalLink|JsonResponse
