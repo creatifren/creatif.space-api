@@ -87,7 +87,7 @@ class SocialPostResource extends JsonResource
                         ? (string) $target->configuration['caption']
                         : null,
                     // Instagram: people tagged, co-authors and place; null when none.
-                    'instagram' => InstagramExtras::shown($target->configuration, $this->media),
+                    'instagram' => InstagramExtras::shown($target->account?->platform, $target->configuration, $this->media, $this->type === 'story'),
                     'status' => $target->status,
                     // v10.2 First comment on this account: posted | failed | skipped | pending | null (none asked).
                     'first_comment' => self::firstComment($this->resource, $target),

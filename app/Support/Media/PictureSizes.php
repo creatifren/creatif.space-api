@@ -7,6 +7,7 @@ use App\Models\User;
 use GdImage;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -42,12 +43,17 @@ final class PictureSizes
 
         $disk = Storage::disk($file->disk);
         $made = [];
+        $stored = [];
         try {
             foreach ($flat as $size => $f) {
                 $ulid = (string) str()->ulid();
                 $name = mb_substr(pathinfo($file->name, PATHINFO_FILENAME), 0, 180).' '.self::SIZES[$size][2].'.jpg';
                 $path = File::keyFor($owner, $ulid, $name, 'image/jpeg');
-                $disk->put($path, $f['bytes'], ['ContentType' => 'image/jpeg']);
+                // The disk says no with false, not with an exception.
+                if ($disk->put($path, $f['bytes'], ['ContentType' => 'image/jpeg']) !== true) {
+                    throw new RuntimeException('The cut picture could not be stored.');
+                }
+                $stored[] = $path;
                 $made[$size] = File::create([
                     'user_id' => $owner->id, 'folder_id' => $file->folder_id, 'ulid' => $ulid, 'disk' => $file->disk, 'path' => $path,
                     'name' => $name, 'mime_type' => 'image/jpeg', 'size_bytes' => strlen($f['bytes']), 'checksum' => md5($f['bytes']),
@@ -56,9 +62,9 @@ final class PictureSizes
             }
         } catch (Throwable $e) {
             foreach ($made as $done) {
-                $disk->delete($done->path);
                 $done->forceDelete();
             }
+            $disk->delete($stored);
 
             throw $e;
         }
@@ -68,10 +74,14 @@ final class PictureSizes
 
     private static function open(File $file): GdImage
     {
-        if ($file->width !== null && $file->height !== null && $file->width * $file->height > MediaVariants::MAX_PIXELS) {
+        $bytes = str_starts_with($file->mime_type, 'image/') ? Storage::disk($file->disk)->get($file->path) : null;
+        // The picture's own size: what the browser said at upload may be wrong or missing.
+        $size = is_string($bytes) && $bytes !== '' ? @getimagesizefromstring($bytes) : false;
+        if ($size !== false && $size[0] * $size[1] > MediaVariants::MAX_PIXELS) {
             throw ValidationException::withMessages(['file' => 'This picture is too large to cut here. Use one under 50 megapixels.']);
         }
-        $bytes = str_starts_with($file->mime_type, 'image/') ? Storage::disk($file->disk)->get($file->path) : null;
+        // As GenerateMediaVariants: a 50 megapixel photo, turned upright, needs about 400 MB.
+        @ini_set('memory_limit', '512M');
         $image = is_string($bytes) && $bytes !== '' ? @imagecreatefromstring($bytes) : false;
         if (! $image instanceof GdImage) {
             throw ValidationException::withMessages(['file' => 'This file cannot be cut into sizes. Use a JPG, PNG or WebP photo.']);

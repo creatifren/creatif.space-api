@@ -502,6 +502,31 @@ class SocialPostController extends Controller
         SocialProviders $providers,
         SocialPostRelay $relay,
     ): SocialPostResource|JsonResponse {
+        if (! $request->has('options') || $socialPost->status !== SocialPostStatus::Draft) {
+            return $this->change($request, $socialPost, $providers, $relay);
+        }
+
+        // Options are written before the rest is checked: a refused edit takes
+        // them back. A draft has nothing at the relay, so this stays in the database.
+        DB::beginTransaction();
+        try {
+            $answer = $this->change($request, $socialPost, $providers, $relay);
+        } catch (Throwable $e) {
+            DB::rollBack();
+
+            throw $e;
+        }
+        $answer instanceof JsonResponse && $answer->getStatusCode() >= 400 ? DB::rollBack() : DB::commit();
+
+        return $answer;
+    }
+
+    private function change(
+        Request $request,
+        SocialPost $socialPost,
+        SocialProviders $providers,
+        SocialPostRelay $relay,
+    ): SocialPostResource|JsonResponse {
         Gate::allowIf(fn ($user) => $socialPost->user_id === $user->id);
 
         $validated = $request->validate([
@@ -585,7 +610,7 @@ class SocialPostController extends Controller
         if (array_key_exists('options', $validated)) {
             if ($socialPost->status !== SocialPostStatus::Draft) {
                 return response()->json([
-                    'message' => 'Channel options (like the Pinterest board) can only change on a draft.',
+                    'message' => 'The Pinterest board, Instagram tags, co-authors and location can only change on a draft. Copy this post to a new draft to change them.',
                     'code' => 'not_editable',
                 ], 409);
             }

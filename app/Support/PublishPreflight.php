@@ -18,6 +18,7 @@ use App\Support\Media\MediaVariants;
  *  - YouTube: exactly one video, nothing else.
  *  - Pinterest: an image or a video (not both), a board, one Pinterest
  *    account per post (the board is set per network), title ≤ 100.
+ *  - Instagram: tags, co-authors and place are per post, not per account.
  *  - Threads: ≤ 500 characters.
  * Media kind is read from the file extension; an unknown one is not refused.
  */
@@ -62,6 +63,7 @@ final class PublishPreflight
 
         $problems = [];
         $pinterestSeen = 0;
+        $instagram = [];
 
         foreach ($accounts as $account) {
             $platform = $account->platform->value;
@@ -101,6 +103,13 @@ final class PublishPreflight
                 }
                 if ($pinterestSeen > 1) {
                     $add('missing_board', 'Only one Pinterest account per post — each needs its own board. Send the others in a separate post.');
+                }
+            }
+
+            if ($platform === 'instagram') {
+                $instagram[] = $own;
+                if (InstagramExtras::differ($instagram)) {
+                    $add('media_spec', 'Instagram accounts in one post share the same tags, co-authors and location. Make them the same, or send this account in a separate post.');
                 }
             }
 

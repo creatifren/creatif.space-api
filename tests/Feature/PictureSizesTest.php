@@ -2,6 +2,7 @@
 
 use App\Models\File;
 use App\Models\User;
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 
@@ -52,4 +53,23 @@ it('refuses somebody else’s file, a video, and an unknown size', function () {
     $file->update(['mime_type' => 'video/mp4']);
     ($this->ask)($file, ['sizes' => ['feed']])->assertStatus(422);
     expect(File::query()->count())->toBe(1);
+});
+
+it('says so when a size could not be stored, and leaves nothing behind', function () {
+    $file = ($this->photo)(400, 500);
+    $bytes = Storage::disk($file->disk)->get($file->path);
+    $disk = Mockery::mock(Filesystem::class);
+    $disk->shouldReceive('get')->andReturn($bytes);
+    $disk->shouldReceive('put')->twice()->andReturn(true, false);
+    $disk->shouldReceive('delete')->once()->withArgs(fn (array $paths) => count($paths) === 1);
+    Storage::set($file->disk, $disk);
+
+    ($this->ask)($file, ['sizes' => ['feed', 'story']])->assertStatus(500);
+    expect(File::query()->count())->toBe(1);
+});
+
+it('reads the picture’s real size, not the one told at upload', function () {
+    $file = ($this->photo)(8000, 6300);
+    $file->update(['width' => 100, 'height' => 100]);
+    ($this->ask)($file, ['sizes' => ['feed']])->assertStatus(422)->assertJsonValidationErrors('file');
 });

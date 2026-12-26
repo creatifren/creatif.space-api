@@ -86,3 +86,31 @@ it('sends nothing new for a post without them', function () {
     ($this->send)([])->assertCreated();
     expect(igBody())->toBe([]);
 });
+
+it('refuses two Instagram accounts with different people on one post, and takes the same ones', function () {
+    $other = SocialAccount::factory()->for($this->user)->create(['platform' => 'instagram', 'provider' => 'outstand', 'provider_account_id' => 'out_ig2']);
+    $two = ['account_ids' => [$this->ig->ulid, $other->ulid]];
+    ($this->send)(['collaborators' => ['alice']], $two)->assertStatus(422);
+    Http::assertNothingSent();
+
+    $same = ['collaborators' => ['alice'], 'location_id' => '1234567890'];
+    ($this->send)([], [...$two, 'options' => [$this->ig->ulid => $same, $other->ulid => array_reverse($same)]])->assertCreated();
+    expect(igBody())->toBe(['collaborators' => ['alice'], 'locationId' => '1234567890']);
+});
+
+it('shows only what is sent', function () {
+    $draft = fn (array $options, array $extra = []) => ($this->send)($options, ['draft' => true, ...$extra])->assertCreated();
+    $video = ['url' => 'https://cdn.example.test/v.mp4'];
+    $draft(['user_tags' => [['username' => 'a', 'media_index' => 1]]], ['media' => [$this->photos[0], $video]])->assertJsonPath('data.targets.0.instagram', null);
+    $draft(['user_tags' => [['username' => 'a']]], ['media' => [$video]])->assertJsonPath('data.targets.0.instagram.user_tags.0.username', 'a');
+    $draft(['collaborators' => ['b'], 'location_id' => '123'], ['type' => 'story', 'media' => [$this->photos[0]]])->assertJsonPath('data.targets.0.instagram', null);
+
+    $fb = SocialAccount::factory()->for($this->user)->create(['platform' => 'facebook', 'provider' => 'outstand', 'provider_account_id' => 'out_fb']);
+    $draft([], ['account_ids' => [$fb->ulid], 'options' => [$fb->ulid => ['collaborators' => ['b']]]])->assertJsonPath('data.targets.0.instagram', null);
+});
+
+it('keeps the old tags when the rest of the edit is refused', function () {
+    $id = ($this->send)(['collaborators' => ['b']], ['draft' => true])->assertCreated()->json('data.id');
+    $this->patchJson("/api/v1/social-posts/{$id}", ['options' => [$this->ig->ulid => ['collaborators' => ['c']]], 'account_ids' => ['nobody']])->assertStatus(422);
+    $this->getJson("/api/v1/social-posts/{$id}")->assertJsonPath('data.targets.0.instagram.collaborators', ['b']);
+});

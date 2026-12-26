@@ -832,7 +832,7 @@ class PublicApprovalController extends Controller
                 'username' => $t->account->username,
                 'caption' => $t->configuration['caption'] ?? null,
                 // Who is tagged or invited, and where: part of what they say yes to.
-                'instagram' => InstagramExtras::shown($t->configuration, $post->media),
+                'instagram' => InstagramExtras::shown($t->account?->platform, $t->configuration, $post->media, $post->type === 'story'),
                 // v7 (UX review E1): the text that goes out on this account,
                 // and whether it differs from the post's caption.
                 'caption_effective' => ($t->configuration['caption'] ?? null) ?: $post->caption,

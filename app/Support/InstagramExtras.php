@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\Enums\SocialPlatform;
 use App\Support\Media\MediaLinks;
 use Illuminate\Validation\ValidationException;
 
@@ -80,17 +81,21 @@ final class InstagramExtras
     }
 
     /**
-     * What the owner's screen and the client's page show.
+     * What the owner's screen and the client's page show: what is sent, no
+     * more. Nothing off Instagram, a story's tags only, no video in a carousel.
      *
      * @param  array<string, mixed>|null  $configuration
      * @param  array<int, array<string, mixed>>|null  $media
      * @return array{user_tags: list<array{username: string, media_index: int, x: float|null, y: float|null}>, collaborators: list<string>, location_id: string|null}|null
      */
-    public static function shown(?array $configuration, ?array $media): ?array
+    public static function shown(?SocialPlatform $platform, ?array $configuration, ?array $media, bool $story): ?array
     {
-        $tags = self::tags($configuration ?? [], $media ?? []);
-        $with = array_values(array_map('strval', (array) ($configuration['collaborators'] ?? [])));
-        $place = $configuration['location_id'] ?? null;
+        if ($platform !== SocialPlatform::Instagram) {
+            return null;
+        }
+        $tags = self::sendable($configuration ?? [], $media ?? []);
+        $with = $story ? [] : array_values(array_map('strval', (array) ($configuration['collaborators'] ?? [])));
+        $place = $story ? null : ($configuration['location_id'] ?? null);
 
         return $tags === [] && $with === [] && ! is_string($place) ? null
             : ['user_tags' => $tags, 'collaborators' => $with, 'location_id' => is_string($place) ? $place : null];
@@ -107,11 +112,7 @@ final class InstagramExtras
     {
         $out = [];
         $media = array_values($media);
-        foreach (self::tags($configuration, $media) as $tag) {
-            // Instagram takes no tags on a video inside a carousel.
-            if ($tag['x'] === null && count($media) > 1) {
-                continue;
-            }
+        foreach (self::sendable($configuration, $media) as $tag) {
             $out['userTags'][] = ['username' => $tag['username']]
                 + ($tag['x'] === null ? [] : ['x' => $tag['x'], 'y' => $tag['y']])
                 + (count($media) > 1 ? ['mediaIndex' => $tag['media_index']] : []);
@@ -124,6 +125,36 @@ final class InstagramExtras
         }
 
         return $out;
+    }
+
+    /**
+     * The relay takes one `instagram` block for the whole post, so Instagram
+     * accounts sent together must carry the same people and place.
+     *
+     * @param  list<array<string, mixed>>  $configurations  the post's Instagram accounts
+     */
+    public static function differ(array $configurations): bool
+    {
+        $seen = array_map(function (array $c): string {
+            $own = array_filter(array_intersect_key($c, array_flip(self::KEYS)), fn ($v) => $v !== null && $v !== [] && $v !== '');
+            ksort($own);
+
+            return (string) json_encode($own);
+        }, $configurations);
+
+        return count(array_unique($seen)) > 1;
+    }
+
+    /**
+     * The tags Instagram takes: none on a video inside a carousel.
+     *
+     * @param  array<string, mixed>  $configuration
+     * @param  array<int, array<string, mixed>>  $media
+     * @return list<array{username: string, media_index: int, x: float|null, y: float|null}>
+     */
+    private static function sendable(array $configuration, array $media): array
+    {
+        return array_values(array_filter(self::tags($configuration, $media), fn (array $t): bool => $t['x'] !== null || count($media) <= 1));
     }
 
     /**

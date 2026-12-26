@@ -35,6 +35,8 @@ class InsightTopPostsController extends Controller
                 'post_id' => $p['post_id'],
                 'posted_at' => $p['posted_at'],
                 'caption' => $p['caption'],
+                // The whole text; null in an answer cached before this field.
+                'text' => $p['text'] ?? null,
                 'url' => $p['url'],
                 'thumbnail_url' => self::still($p['thumb_candidates'] ?? [$p['thumb_url']]),
                 'engagement' => $p['engagement'],
