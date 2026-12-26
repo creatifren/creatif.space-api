@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Enums\SocialPostApproval;
-use App\Support\Media\MediaLinks;
 use App\Enums\SocialPostStatus;
 use App\Enums\UserStatus;
 use App\Exceptions\AccountReconnectRequired;
@@ -22,7 +21,9 @@ use App\Models\User;
 use App\Notifications\SocialPostDecided;
 use App\Support\ApproverGate;
 use App\Support\ApproverSignIn;
+use App\Support\CommentPoints;
 use App\Support\Credits;
+use App\Support\Media\MediaLinks;
 use App\Support\PlanQuota;
 use App\Support\PlanScope;
 use App\Support\ProductEvents;
@@ -170,7 +171,9 @@ class PublicApprovalController extends Controller
             // Display only now; the signed-in approver is the identity.
             'name' => ['sometimes', 'nullable', 'string', 'max:120'],
             'decision' => ['required', 'in:approve,revise'],
-            'reason' => ['required_if:decision,revise', 'nullable', 'string', 'max:5000'],
+            // Pointing at the picture says it too.
+            'reason' => [...($request->filled('points') ? [] : ['required_if:decision,revise']), 'nullable', 'string', 'max:5000'],
+            ...CommentPoints::rules(),
             // v7 (UX review E4): "Approve with note" — optional, only with approve.
             'note' => ['sometimes', 'nullable', 'string', 'max:5000', 'prohibited_unless:decision,approve'],
         ]);
@@ -184,7 +187,7 @@ class PublicApprovalController extends Controller
      * Free window, bind-on-first-use, idempotent repeats, one audit row.
      * The caller has already checked who the approver is.
      *
-     * @param  array{decision: string, reason?: string|null, note?: string|null, name?: string|null}  $validated
+     * @param  array{decision: string, reason?: string|null, note?: string|null, name?: string|null, points?: array<int, array<string, mixed>>|null}  $validated
      * @param  'web'|'mcp'  $source
      */
     public function decideAs(Request $request, SocialApprovalLink $link, string $post, User $approver, array $validated, SocialPostRelay $relay, string $source): JsonResponse
@@ -193,6 +196,14 @@ class PublicApprovalController extends Controller
         $name = self::displayName($validated['name'] ?? null, $approver);
 
         $socialPost = PlanScope::posts($link)->where('ulid', $post)->firstOrFail();
+
+        $points = $validated['decision'] === 'revise' ? CommentPoints::clean($validated['points'] ?? null, $socialPost) : null;
+        if ($validated['decision'] === 'revise') {
+            $validated['reason'] = CommentPoints::body($validated['reason'] ?? null, $points, $socialPost);
+            if ($validated['reason'] === '') {
+                throw ValidationException::withMessages(['reason' => 'Say what should change.']);
+            }
+        }
 
         // The same decision again (a retry, a beacon after the fetch, a
         // double tap) is answered with where the post stands, not refused.
@@ -267,6 +278,7 @@ class PublicApprovalController extends Controller
                 'author_name' => $name,
                 'role' => 'APPROVER',
                 'body' => $validated['reason'],
+                'points' => $points,
             ]);
             ApproverGate::record($request, $link, $socialPost, SocialApprovalDecision::CHANGES_REQUESTED, $approver, $name, $source, $validated['reason']);
             $link->user->notify(new SocialPostDecided(

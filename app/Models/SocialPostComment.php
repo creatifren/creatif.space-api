@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Contracts\WorkspaceOwned;
+use App\Support\CommentPoints;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -25,13 +26,14 @@ use Illuminate\Support\Str;
  * @property string $role
  * @property string $body
  * @property string|null $suggestion
+ * @property list<array{slide: int, x: float, y: float, text: string, file: string|null}>|null $points places on the picture (App\Support\CommentPoints)
  * @property CarbonImmutable|null $resolved_at
  * @property CarbonImmutable|null $created_at
  */
 class SocialPostComment extends Model implements WorkspaceOwned
 {
     protected $fillable = [
-        'social_post_id', 'parent_id', 'user_id', 'author_name', 'role', 'body', 'suggestion', 'resolved_at',
+        'social_post_id', 'parent_id', 'user_id', 'author_name', 'role', 'body', 'suggestion', 'points', 'resolved_at',
     ];
 
     /**
@@ -39,7 +41,7 @@ class SocialPostComment extends Model implements WorkspaceOwned
      */
     protected function casts(): array
     {
-        return ['resolved_at' => 'datetime'];
+        return ['resolved_at' => 'datetime', 'points' => 'array'];
     }
 
     protected static function booted(): void
@@ -91,6 +93,7 @@ class SocialPostComment extends Model implements WorkspaceOwned
             'role' => $this->role,
             'body' => $this->body,
             'suggestion' => $this->suggestion,
+            'points' => $this->points === null ? [] : CommentPoints::shown($this->points, $this->loadMissing('post')->post),
             'resolved' => $this->resolved_at !== null,
             'created_at' => $this->created_at?->toIso8601String(),
             'replies' => $this->relationLoaded('replies')
