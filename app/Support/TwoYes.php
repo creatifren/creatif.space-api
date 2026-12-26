@@ -68,7 +68,7 @@ final class TwoYes
 
         return DB::transaction(function () use ($post, $label, $pair, $email, $name): ?array {
             $first = SocialPost::query()->whereKey($post->id)->lockForUpdate()->first(['id', 'first_yes'])?->first_yes;
-            if ($first !== null && (int) ($first['label'] ?? 0) === $label->id && in_array($first['email'], $pair, true)) {
+            if ($first !== null && $first['label'] === $label->id && in_array($first['email'], $pair, true)) {
                 return $first['email'] === $email ? $first : null;
             }
             $yes = ['label' => $label->id, 'email' => $email, 'name' => $name, 'at' => CarbonImmutable::now()->toIso8601String()];
@@ -91,7 +91,7 @@ final class TwoYes
         // A post built in memory may not carry the column yet.
         $yes = isset($post->getAttributes()['first_yes']) ? $post->first_yes : null;
         // It counts while that client still has these two: with one approver, or another one, it is asked again.
-        $pair = $yes === null ? null : self::pair(ClientLabel::query()->find($yes['label'] ?? 0));
+        $pair = $yes === null ? null : self::pair(ClientLabel::query()->find($yes['label']));
 
         return $pair !== null && in_array($yes['email'], $pair, true) ? $yes : null;
     }

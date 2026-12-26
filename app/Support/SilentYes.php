@@ -7,6 +7,8 @@ use App\Enums\SocialPostStatus;
 use App\Models\SocialApprovalDecision;
 use App\Models\SocialApprovalLink;
 use App\Models\SocialPost;
+use App\Models\SocialPostComment;
+use App\Models\User;
 use App\Notifications\SocialPostDecided;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -52,6 +54,16 @@ final class SilentYes
         $agreed = self::agreed($link);
 
         return ['offered' => self::offered($link), 'agreed' => $agreed, 'agreed_at' => $agreed ? $link->silent_yes_at?->toIso8601String() : null, 'answer_hours' => $link->answerHours()];
+    }
+
+    /**
+     * For the people it is about: the approver and the owner, not everyone with the link.
+     *
+     * @return array{offered: bool, agreed: bool, agreed_at: string|null, answer_hours: int}|null
+     */
+    public static function for(SocialApprovalLink $link, ?User $viewer): ?array
+    {
+        return $viewer !== null && ($viewer->id === $link->user_id || $link->isApprover($viewer->email)) ? self::toArray($link) : null;
     }
 
     /**
@@ -136,11 +148,12 @@ final class SilentYes
             && $at->gte(CarbonImmutable::instance($link->silent_yes_at)) ? $link : null;
     }
 
-    /** Changes were asked for on it, ever: that client promised nothing about what came after. */
+    /** Changes were asked for on it, or somebody commented, ever: that is an answer, and it waits for a yes. */
     private static function hadChanges(SocialPost $post): bool
     {
         return SocialApprovalDecision::query()->where('social_post_id', $post->id)
-            ->where('decision', SocialApprovalDecision::CHANGES_REQUESTED)->exists();
+            ->where('decision', SocialApprovalDecision::CHANGES_REQUESTED)->exists()
+            || SocialPostComment::query()->where('social_post_id', $post->id)->where('role', 'COMMENTER')->exists();
     }
 
     /** Another live link asks somebody else about this post: their answer is waited for. */

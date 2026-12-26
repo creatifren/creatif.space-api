@@ -141,7 +141,11 @@ final class SharePlan
         return $asking->count() === 1 ? $asking->first() : null;
     }
 
-    /** @return Collection<int, ClientLabel> every client who approves on this post's accounts, by name */
+    /**
+     * Every client who approves on the accounts of this post, by name.
+     *
+     * @return Collection<int, ClientLabel>
+     */
     public static function askingLabels(SocialPost $post): Collection
     {
         return self::askingOn($post->targets()->pluck('social_account_id')->all());

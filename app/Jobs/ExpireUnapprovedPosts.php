@@ -82,6 +82,10 @@ class ExpireUnapprovedPosts implements ShouldQueue
                 }
             } catch (Throwable $e) {
                 Log::warning('approval.silent_yes_failed', ['post' => $post->id, 'error' => $e->getMessage()]);
+                // A hiccup of ours is not "nobody answered": looked at again on the next run.
+                if ($post->scheduled_at->isAfter(now()->addMinutes(30))) {
+                    continue;
+                }
             } finally {
                 $lock->release();
             }

@@ -36,11 +36,9 @@ use App\Support\SilentYes;
 use App\Support\SocialPostRelay;
 use App\Support\TwoYes;
 use App\Support\Workspace;
-use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\ValidationException;
 use Throwable;
 
@@ -126,7 +124,7 @@ class PublicApprovalController extends Controller
             'approver' => ApproverGate::viewer($request, $link),
             // "No answer means yes": offered by the owner, agreed by the approver.
             // Theirs and the owner's to know, not every visitor's.
-            'silent_yes' => ApproverGate::sessionUser(request()) === null ? null : SilentYes::toArray($link),
+            'silent_yes' => SilentYes::for($link, ApproverGate::sessionUser(request())),
             // Ideas to say yes or no to before they are designed; signed in only (a draft is not public).
             'ideas' => ($label = Ideas::label($link)) !== null && ($viewer = ApproverGate::sessionUser($request)) !== null
                 && (ApproverGate::matches($viewer, $link) || Workspace::memberIds($link->user)->contains($viewer->id))
@@ -293,26 +291,15 @@ class PublicApprovalController extends Controller
             }
             ProductEvents::approvalDecision($link, $socialPost, 'approved');
         } else {
-            // A yes being sent right now holds this lock: a no in that moment
-            // must not be answered "saved" and then written over.
-            try {
-                $taken = Cache::lock("social-post:{$socialPost->id}:approve", 30)->block(10, function () use ($socialPost, $link, $name): bool {
-                    $socialPost->refresh();
-                    if ($socialPost->status !== SocialPostStatus::Scheduled || ! in_array($socialPost->approval, PlanScope::decidableFrom($link), true)) {
-                        return false;
-                    }
-
-                    return $socialPost->update([
-                        'approval' => SocialPostApproval::Revision,
-                        'approval_by' => $name,
-                        'approval_at' => now(),
-                    ]);
-                });
-            } catch (LockTimeoutException) {
-                $taken = false;
-            }
+            $taken = SocialPostRelay::whileNotSending($socialPost, fn (): bool => $socialPost->status === SocialPostStatus::Scheduled
+                && in_array($socialPost->approval, PlanScope::decidableFrom($link), true)
+                && $socialPost->update([
+                    'approval' => SocialPostApproval::Revision,
+                    'approval_by' => $name,
+                    'approval_at' => now(),
+                ]));
             if (! $taken) {
-                return response()->json(['message' => 'This post was just approved and is being sent. Reload the page to see where it stands.'], 422);
+                return response()->json(['message' => 'This post was approved a moment ago. Reload the page to see where it stands.'], 422);
             }
             SocialPostComment::create([
                 'social_post_id' => $socialPost->id,
@@ -576,37 +563,40 @@ class PublicApprovalController extends Controller
         $validated = $request->validate(['name' => ['sometimes', 'nullable', 'string', 'max:120']]);
         $name = self::displayName($validated['name'] ?? null, $approver);
         $socialPost = PlanScope::posts($link)->where('ulid', $post)->firstOrFail();
-        $was = $socialPost->approval;
 
-        // Two approvers: only their own first yes to take back; nothing went anywhere yet.
-        if ($socialPost->status === SocialPostStatus::Scheduled && $socialPost->held() && TwoYes::gave($socialPost, $approver)) {
-            TwoYes::forget($socialPost);
-            SocialPostComment::create(['social_post_id' => $socialPost->id, 'author_name' => $name, 'role' => 'APPROVER', 'body' => 'Approval taken back.']);
+        return SocialPostRelay::whileNotSending($socialPost, function () use ($request, $link, $socialPost, $approver, $name, $relay): JsonResponse {
+            $was = $socialPost->approval;
+
+            // Two approvers: only their own first yes to take back; nothing went anywhere yet.
+            if ($socialPost->status === SocialPostStatus::Scheduled && $socialPost->held() && TwoYes::gave($socialPost, $approver)) {
+                TwoYes::forget($socialPost);
+                SocialPostComment::create(['social_post_id' => $socialPost->id, 'author_name' => $name, 'role' => 'APPROVER', 'body' => 'Approval taken back.']);
+                ApproverGate::record($request, $link, $socialPost, SocialApprovalDecision::RETRACTED, $approver, $name);
+
+                return $this->current($socialPost);
+            }
+
+            if ($socialPost->status !== SocialPostStatus::Scheduled
+                || ! in_array($was, [SocialPostApproval::Approved, SocialPostApproval::Revision], true)) {
+                return response()->json(['message' => 'This post has already gone out — it cannot be taken back.'], 422);
+            }
+
+            if ($was === SocialPostApproval::Approved) {
+                $relay->recall($socialPost, 'Approval taken back');
+            }
+
+            $socialPost->update(['approval' => SocialPostApproval::Client, 'approval_by' => null, 'approval_at' => null]);
+            SocialPostComment::create([
+                'social_post_id' => $socialPost->id,
+                'author_name' => $name,
+                'role' => 'APPROVER',
+                'body' => $was === SocialPostApproval::Approved ? 'Approval taken back.' : 'Request for changes taken back.',
+            ]);
             ApproverGate::record($request, $link, $socialPost, SocialApprovalDecision::RETRACTED, $approver, $name);
+            ProductEvents::approvalDecision($link, $socialPost, 'retracted');
 
-            return $this->current($socialPost);
-        }
-
-        if ($socialPost->status !== SocialPostStatus::Scheduled
-            || ! in_array($was, [SocialPostApproval::Approved, SocialPostApproval::Revision], true)) {
-            return response()->json(['message' => 'This post has already gone out — it cannot be taken back.'], 422);
-        }
-
-        if ($was === SocialPostApproval::Approved) {
-            $relay->recall($socialPost, 'Approval taken back');
-        }
-
-        $socialPost->update(['approval' => SocialPostApproval::Client, 'approval_by' => null, 'approval_at' => null]);
-        SocialPostComment::create([
-            'social_post_id' => $socialPost->id,
-            'author_name' => $name,
-            'role' => 'APPROVER',
-            'body' => $was === SocialPostApproval::Approved ? 'Approval taken back.' : 'Request for changes taken back.',
-        ]);
-        ApproverGate::record($request, $link, $socialPost, SocialApprovalDecision::RETRACTED, $approver, $name);
-        ProductEvents::approvalDecision($link, $socialPost, 'retracted');
-
-        return response()->json(['data' => $this->postArray($socialPost->fresh(['targets.account', 'comments.replies']))]);
+            return response()->json(['data' => $this->postArray($socialPost->fresh(['targets.account', 'comments.replies']))]);
+        });
     }
 
     /**

@@ -20,8 +20,10 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Notifications\AnonymousNotifiable;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Sleep;
 
 /* Two people who both say yes, and "no answer means yes" (Rizal 26 Dec 2026). */
 
@@ -301,6 +303,32 @@ describe('no answer means yes', function () {
         $post->fresh()->update(['caption' => 'Unseen words']);
         SilentYes::tell($this->link->fresh(), $about);
         expect($post->fresh()->told)->toBeNull();
+    });
+
+    it('never tells anyone a post waits while it is being sent', function (string $what) {
+        $post = duaPost();
+        $post->update(['approval' => 'approved', 'approval_by' => 'Dewi']);
+        $lock = Cache::lock("social-post:{$post->id}:approve", 60);
+        $lock->get();
+        Sleep::fake(syncWithCarbon: true);
+        ($what === 'client'
+            ? says($this->dewi, $post, [], 'retract')
+            : asWho($this->owner)->postJson("/api/v1/social-posts/{$post->ulid}/edit-approved", ['choice' => 'back']))->assertStatus(409);
+        expect($post->fresh()->approval->value)->toBe('approved');
+    })->with(['client', 'owner']);
+
+    it('does not save an edit over a yes given meanwhile', function () {
+        $post = duaPost();
+        // The yes lands right after the edit read the post.
+        $done = false;
+        DB::listen(function ($q) use ($post, &$done) {
+            if (! $done && str_starts_with($q->sql, 'select') && str_contains($q->sql, 'social_posts') && in_array($post->ulid, $q->bindings, true)) {
+                $done = true;
+                DB::table('social_posts')->where('id', $post->id)->update(['approval' => 'approved', 'approval_by' => 'Dewi (no answer)']);
+            }
+        });
+        asWho($this->owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['caption' => 'UNSEEN'])->assertStatus(409);
+        expect($done)->toBeTrue()->and($post->fresh()->caption)->toBe('New beans');
     });
 
     it('answers a no with the truth when a yes is being sent', function () {

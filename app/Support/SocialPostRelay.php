@@ -20,8 +20,11 @@ use App\Models\User;
 use App\Services\DemoSocialProvider;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
+use Closure;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -301,6 +304,34 @@ class SocialPostRelay
         );
     }
 
+    /** Longer than a send can take: its media upload alone may take ten minutes. */
+    private const SEND_LOCK = 660;
+
+    /**
+     * Change a post's answer only while nobody is sending it: a "no", or a yes
+     * taken back, in the middle of a send would be written over, or leave the
+     * post out there while we say it waits. The post is read again inside.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $do
+     * @return T
+     */
+    public static function whileNotSending(SocialPost $post, Closure $do): mixed
+    {
+        try {
+            return Cache::lock("social-post:{$post->id}:approve", 60)->block(10, function () use ($post, $do): mixed {
+                $post->refresh();
+
+                return $do();
+            });
+        } catch (LockTimeoutException) {
+            throw new HttpResponseException(response()->json([
+                'message' => 'This post is being sent right now. Try again in a minute to see where it stands.', 'code' => 'being_sent',
+            ], 409));
+        }
+    }
+
     /**
      * Send a held post and record who said yes — the one path for the
      * owner's approve, a client's decision, and both Approve-alls.
@@ -327,7 +358,7 @@ class SocialPostRelay
      */
     public function approve(SocialPost $post, string $by, array $from, bool $holdBeyondHorizon = false, bool $deferSend = false): bool
     {
-        return Cache::lock("social-post:{$post->id}:approve", 60)->block(10, function () use ($post, $by, $from, $holdBeyondHorizon, $deferSend): bool {
+        return Cache::lock("social-post:{$post->id}:approve", self::SEND_LOCK)->block(10, function () use ($post, $by, $from, $holdBeyondHorizon, $deferSend): bool {
             // Fresh state, not whatever this caller loaded earlier; `send`
             // reads the owner for the Credits check.
             $post->refresh()->loadMissing('user');
@@ -703,6 +734,7 @@ class SocialPostRelay
     public function retryFailed(SocialPost $post): int
     {
         self::refuseSample($post);
+
         return Cache::lock("social-post:{$post->id}:retry", 60)->block(10, function () use ($post): int {
             $post->refresh();
             $failed = self::failedTargets($post);

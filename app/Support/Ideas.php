@@ -81,12 +81,14 @@ final class Ideas
         }
     }
 
-    /** @return array{state: string, note: string|null, by: string|null, at: string|null}|null for the owner */
+    /** @return array{state: string, note: string|null, by: string|null, at: string|null, changed: bool}|null for the owner */
     public static function shown(SocialPost $post): ?array
     {
         $idea = isset($post->getAttributes()['idea']) ? $post->idea : null;
 
-        return $idea === null ? null : ['state' => (string) $idea['state'], 'note' => $idea['note'] ?? null, 'by' => $idea['by'] ?? null, 'at' => $idea['at'] ?? null];
+        return $idea === null ? null : ['state' => (string) $idea['state'], 'note' => $idea['note'] ?? null, 'by' => $idea['by'] ?? null, 'at' => $idea['at'] ?? null,
+            // The draft says something else now than what they answered.
+            'changed' => isset($idea['text']) && $idea['text'] !== $post->caption];
     }
 
     /**

@@ -768,8 +768,24 @@ class SocialPostController extends Controller
         }
 
         $from = $socialPost->scheduled_at;
-        $socialPost->update(['caption' => $caption, 'scheduled_at' => $scheduledAt]
-            + (array_key_exists('labels', $validated) ? ['labels' => $validated['labels']] : []));
+        // Approved while this edit was on its way: they said yes to the other
+        // words, so these are not saved over it.
+        $waiting = [SocialPostApproval::Awaiting, SocialPostApproval::Client, SocialPostApproval::Revision];
+        $saved = DB::transaction(function () use ($socialPost, $caption, $scheduledAt, $validated, $waiting): bool {
+            if (in_array($socialPost->approval, $waiting, true)) {
+                $current = SocialPost::query()->whereKey($socialPost->id)->lockForUpdate()->first(['id', 'approval'])?->approval;
+                if (! in_array($current, $waiting, true)) {
+                    return false;
+                }
+            }
+            $socialPost->update(['caption' => $caption, 'scheduled_at' => $scheduledAt]
+                + (array_key_exists('labels', $validated) ? ['labels' => $validated['labels']] : []));
+
+            return true;
+        });
+        if (! $saved) {
+            return response()->json(['message' => 'This post was approved while you were editing, so your changes were not saved. Reload it to see the approved version.', 'code' => 'just_approved'], 409);
+        }
 
         // Changes were asked for and the owner made them: the client is
         // asked again, on the same link, and the thread says why.

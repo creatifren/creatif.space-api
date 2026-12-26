@@ -11,6 +11,7 @@ use App\Models\Activity;
 use App\Models\SocialPost;
 use App\Models\SocialPostComment;
 use App\Models\SocialPostVersion;
+use App\Models\User;
 use App\Support\PostVersions;
 use App\Support\SocialPostRelay;
 use App\Support\Workspace;
@@ -45,36 +46,38 @@ class PostVersionController extends Controller
         Gate::allowIf(fn ($user) => Workspace::contains($user, $socialPost->user_id) && Workspace::canWrite($user));
         $validated = $request->validate(['choice' => ['required', 'in:keep,back']]);
 
-        if ($socialPost->status !== SocialPostStatus::Scheduled || $socialPost->approval !== SocialPostApproval::Approved) {
-            return response()->json(['message' => 'Only an approved post that has not gone out yet can be kept or sent back.', 'code' => 'not_approved'], 409);
-        }
-        if ($socialPost->scheduled_at !== null && $socialPost->scheduled_at->isPast()) {
-            return response()->json(['message' => 'This post’s time has passed.', 'code' => 'past'], 409);
-        }
+        return SocialPostRelay::whileNotSending($socialPost, function () use ($request, $socialPost, $relay, $validated): SocialPostResource|JsonResponse {
+            if ($socialPost->status !== SocialPostStatus::Scheduled || $socialPost->approval !== SocialPostApproval::Approved) {
+                return response()->json(['message' => 'Only an approved post that has not gone out yet can be kept or sent back.', 'code' => 'not_approved'], 409);
+            }
+            if ($socialPost->scheduled_at !== null && $socialPost->scheduled_at->isPast()) {
+                return response()->json(['message' => 'This post’s time has passed.', 'code' => 'past'], 409);
+            }
 
-        $user = $request->user();
+            $user = $request->user();
 
-        if ($validated['choice'] === 'keep') {
-            PostVersions::record($socialPost, 'edited_kept', $user->id);
-            $this->note($socialPost, $user, self::EDITED_AFTER_APPROVAL);
+            if ($validated['choice'] === 'keep') {
+                PostVersions::record($socialPost, 'edited_kept', $user->id);
+                $this->note($socialPost, $user, self::EDITED_AFTER_APPROVAL);
 
-            return new SocialPostResource($socialPost->load('targets.account'));
-        }
+                return new SocialPostResource($socialPost->load('targets.account'));
+            }
 
-        // Back to the client: take it back from the relay first (Credits
-        // return), then it waits again — and does not go out until approved.
-        if ($socialPost->provider_post_id !== null) {
-            $relay->recall($socialPost, 'Sent back to the client after an edit');
-        }
-        DB::transaction(function () use ($socialPost) {
-            $socialPost->update(['approval' => SocialPostApproval::Client, 'approval_by' => null, 'approval_at' => null]);
+            // Back to the client: take it back from the relay first (Credits
+            // return), then it waits again — and does not go out until approved.
+            if ($socialPost->provider_post_id !== null) {
+                $relay->recall($socialPost, 'Sent back to the client after an edit');
+            }
+            DB::transaction(function () use ($socialPost) {
+                $socialPost->update(['approval' => SocialPostApproval::Client, 'approval_by' => null, 'approval_at' => null]);
+            });
+            $this->note($socialPost, $user, self::SENT_BACK);
+
+            return new SocialPostResource($socialPost->refresh()->load('targets.account'));
         });
-        $this->note($socialPost, $user, self::SENT_BACK);
-
-        return new SocialPostResource($socialPost->refresh()->load('targets.account'));
     }
 
-    private function note(SocialPost $post, \App\Models\User $user, string $body): void
+    private function note(SocialPost $post, User $user, string $body): void
     {
         SocialPostComment::create([
             'social_post_id' => $post->id,

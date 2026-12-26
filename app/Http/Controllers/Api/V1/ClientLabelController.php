@@ -12,7 +12,6 @@ use App\Support\PlanQuota;
 use App\Support\PostingDays;
 use App\Support\ReplyStyle;
 use App\Support\SharePlan;
-use App\Support\SilentYes;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -212,12 +211,6 @@ class ClientLabelController extends Controller
         ];
     }
 
-    /**
-     * The caller's own account ids for these ulids; an unknown one is dropped.
-     *
-     * @param  array<int, string>  $ulids
-     * @return array<int, int>
-     */
     private static function requireTwoPeople(?string $first, ?string $second): void
     {
         [$first, $second] = [mb_strtolower(trim((string) $first)), mb_strtolower(trim((string) $second))];
@@ -229,6 +222,12 @@ class ClientLabelController extends Controller
         }
     }
 
+    /**
+     * The caller's own account ids for these ulids; an unknown one is dropped.
+     *
+     * @param  array<int, string>  $ulids
+     * @return array<int, int>
+     */
     private function ownAccountIds(Request $request, array $ulids): array
     {
         return $request->user()->socialAccounts()->whereIn('ulid', $ulids)->pluck('id')->all();
@@ -259,8 +258,6 @@ class ClientLabelController extends Controller
             'second_approver_email' => $label->second_approver_email,
             'second_approver_name' => $label->second_approver_name,
             'silent_yes' => (bool) $label->silent_yes,
-            // Their approver agreed: a post nobody answers goes out.
-            'silent_yes_agreed' => (bool) $label->silent_yes && ($plan = SharePlan::existing($label)) !== null && SilentYes::agreed($plan),
             'report_email' => $label->report_email,
             // v1.32 Share plan: creatif.space/{handle}/{slug} and its one switch.
             'slug' => $label->slug,
