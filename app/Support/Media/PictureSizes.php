@@ -74,9 +74,9 @@ final class PictureSizes
 
     private static function open(File $file): GdImage
     {
-        $bytes = str_starts_with($file->mime_type, 'image/') ? Storage::disk($file->disk)->get($file->path) : null;
+        $bytes = str_starts_with($file->mime_type, 'image/') ? (string) Storage::disk($file->disk)->get($file->path) : '';
         // The picture's own size: what the browser said at upload may be wrong or missing.
-        $size = is_string($bytes) && $bytes !== '' ? @getimagesizefromstring($bytes) : false;
+        $size = $bytes === '' ? false : @getimagesizefromstring($bytes);
         if ($size === false) {
             throw self::cannot();
         }
@@ -85,12 +85,12 @@ final class PictureSizes
         }
         // As GenerateMediaVariants: a 50 megapixel photo, turned upright, needs about 400 MB.
         @ini_set('memory_limit', '512M');
-        $image = is_string($bytes) && $bytes !== '' ? @imagecreatefromstring($bytes) : false;
+        $image = @imagecreatefromstring($bytes);
         if (! $image instanceof GdImage) {
             throw self::cannot();
         }
 
-        return MediaVariants::orient($image, ExifOrientation::fromJpeg((string) $bytes));
+        return MediaVariants::orient($image, ExifOrientation::fromJpeg($bytes));
     }
 
     private static function cannot(): ValidationException

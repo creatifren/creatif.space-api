@@ -134,5 +134,8 @@ it('says so before the client is asked, not after their yes', function () {
     $other = SocialAccount::factory()->for($this->user)->create(['platform' => 'instagram', 'provider' => 'outstand', 'provider_account_id' => 'out_ig2']);
     $id = ($this->send)(['collaborators' => ['a']], ['account_ids' => [$this->ig->ulid, $other->ulid], 'draft' => true])->assertCreated()->json('data.id');
     $this->postJson("/api/v1/social-posts/{$id}/send", ['approval' => 'client', 'scheduled_at' => now()->addDays(3)->toIso8601String()])->assertStatus(422);
+    $this->postJson("/api/v1/social-posts/{$id}/send", ['approval' => 'awaiting'])->assertStatus(422);
+    SocialPost::query()->where('ulid', $id)->update(['scheduled_at' => now()->addDays(3)]);
+    $this->postJson('/api/v1/social-approval-links', ['post_ids' => [$id], 'approver_email' => 'client@example.test'])->assertStatus(422)->assertJsonPath('code', 'publish_preflight_failed');
     expect(SocialPost::query()->where('ulid', $id)->sole()->status->value)->toBe('draft');
 });

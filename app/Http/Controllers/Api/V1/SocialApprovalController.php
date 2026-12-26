@@ -81,7 +81,7 @@ class SocialApprovalController extends Controller
      * on a fixed list switch to waiting for the client. Returns the URL to
      * share by hand.
      */
-    public function link(Request $request): JsonResponse
+    public function link(Request $request, SocialPostRelay $relay): JsonResponse
     {
         $label = $this->clientLabelFrom($request);
         $validated = $request->validate([
@@ -144,6 +144,12 @@ class SocialApprovalController extends Controller
         self::requireWindow($user, $posts, 'post_ids');
         PlanQuota::requireQueueRoom($user, $posts->where('status', SocialPostStatus::Draft)->count(), 'post_ids');
         self::requireTimes($posts, 'post_ids');
+
+        // What would stop a draft is said now, not after the client's yes.
+        foreach ($posts->where('status', SocialPostStatus::Draft) as $post) {
+            SocialPostRelay::ensureUsable($post);
+            $relay->preflight($post);
+        }
 
         // A connected app cannot have somebody else say yes for a client who approves first.
         if (SendConfirmation::viaToken($request)) {

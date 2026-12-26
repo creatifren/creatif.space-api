@@ -1147,7 +1147,7 @@ class SocialPostController extends Controller
         }
 
         // What would stop the post is said now, not after the client's yes.
-        if (($validated['approval'] ?? null) === SocialPostApproval::Client->value) {
+        if (isset($validated['approval'])) {
             SocialPostRelay::ensureUsable($socialPost);
             $relay->preflight($socialPost);
         }
