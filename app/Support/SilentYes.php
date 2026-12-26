@@ -82,7 +82,7 @@ final class SilentYes
                 // The list may carry a few columns only: read whole, and never a post that moved since.
                 $whole = SocialPost::query()->with('targets:id,social_post_id,social_account_id,configuration')->find($post->id);
                 if ($whole !== null && $whole->scheduled_at?->getTimestamp() === $post->scheduled_at?->getTimestamp()) {
-                    $about[$post->id] = ['by' => $deadline($post)->toIso8601String(), 'version' => self::version($whole)];
+                    $about[$post->id] = ['by' => $deadline($post)->toIso8601String(), 'version' => $whole->fingerprint()];
                 }
             }
         }
@@ -101,7 +101,7 @@ final class SilentYes
         foreach ($about as $id => $what) {
             DB::transaction(function () use ($link, $id, $what): void {
                 $post = self::locked($id);
-                if ($post !== null && self::version($post) === $what['version']) {
+                if ($post !== null && $post->fingerprint() === $what['version']) {
                     SocialPost::query()->whereKey($id)->update(['told' => json_encode(['link' => $link->id, 'at' => CarbonImmutable::now()->toIso8601String()] + $what)]);
                 }
             });
@@ -112,15 +112,6 @@ final class SilentYes
     private static function locked(int $id): ?SocialPost
     {
         return SocialPost::query()->lockForUpdate()->with('targets:id,social_post_id,social_account_id,configuration')->find($id);
-    }
-
-    /** What the client would see: any change makes it another one. */
-    private static function version(SocialPost $post): string
-    {
-        return sha1((string) json_encode([
-            $post->caption, $post->media, $post->type, $post->first_comment, $post->scheduled_at?->getTimestamp(),
-            $post->targets->sortBy('social_account_id')->map(fn ($t) => [$t->social_account_id, $t->configuration])->values()->all(),
-        ]));
     }
 
     /** May this unanswered post go out? Its client's plan when it may, null when it stops as usual. */
@@ -135,7 +126,7 @@ final class SilentYes
         }
         $label = SharePlan::onlyAskingLabel($fresh);
         $link = $label === null ? null : SharePlan::existing($label);
-        if ($link === null || $link->id !== (int) $told['link'] || ! self::agreed($link) || $told['version'] !== self::version($fresh)
+        if ($link === null || $link->id !== (int) $told['link'] || ! self::agreed($link) || $told['version'] !== $fresh->fingerprint()
             || ! SharePlan::mayAnswer($link, $fresh) || ! PlanScope::decidability($link, $fresh)['decidable']
             || self::hadChanges($fresh) || self::askedElsewhere($link, $fresh)) {
             return null;

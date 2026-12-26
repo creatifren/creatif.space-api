@@ -51,6 +51,15 @@ final class TwoYes
         return in_array($email, self::pair(self::label($post, $link)) ?? [], true) && ($first === null || $first['email'] === $email);
     }
 
+    /** Does this person's yes still complete it: one is enough, or the other one's yes stands? */
+    public static function completes(SocialPost $post, SocialApprovalLink $link, User $approver): bool
+    {
+        $email = mb_strtolower(trim($approver->email));
+        $first = self::yes($post);
+
+        return ! in_array($email, self::pair(self::label($post, $link)) ?? [], true) || ($first !== null && $first['email'] !== $email);
+    }
+
     /**
      * Take this person's yes. Null: it completes the approval (or only one is
      * needed); otherwise it is kept, and the post waits for the other one.

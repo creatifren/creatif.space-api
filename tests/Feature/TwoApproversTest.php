@@ -16,6 +16,7 @@ use App\Support\AccountDeletion;
 use App\Support\Credits;
 use App\Support\SharePlan;
 use App\Support\SilentYes;
+use App\Support\SocialPostRelay;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Notifications\AnonymousNotifiable;
@@ -112,6 +113,23 @@ describe('two approvers', function () {
         says($this->dewi, $post = duaPost())->assertOk();
         expect($post->fresh()->approval->value)->toBe('client');
     });
+
+    it('stops when the first takes the yes back while the second one is on its way', function (string $what) {
+        $post = duaPost();
+        says($this->dewi, $post)->assertOk();
+        $relay = app(SocialPostRelay::class);
+        $this->mock(SocialPostRelay::class, function ($m) use ($relay, $what) {
+            $m->shouldReceive('approve')->andReturnUsing(function (SocialPost $p, ...$rest) use ($relay, $what) {
+                // After Budi's yes was counted, before the lock.
+                DB::table('social_posts')->where('id', $p->id)->update($what === 'back' ? ['first_yes' => null] : ['approval' => 'revision', 'first_yes' => null]);
+
+                return $relay->approve($p, ...$rest);
+            });
+        });
+        says($this->budi, $post);
+        expect($post->fresh()->approval->value)->not->toBe('approved');
+        Http::assertNothingSent();
+    })->with(['back', 'no']);
 
     it('holds on the account’s own link, when another client comes first by name', function () {
         $other = $this->owner->clientLabels()->create(['name' => 'Aaa', 'color' => '#C4A27A', 'approver_email' => 'dewi@kopi.test']);
@@ -317,7 +335,29 @@ describe('no answer means yes', function () {
         expect($post->fresh()->approval->value)->toBe('approved');
     })->with(['client', 'owner']);
 
-    it('does not save an edit over a yes given meanwhile', function () {
+    it('takes a yes only for the version on their page', function () {
+        $post = duaPost();
+        $seen = asWho($this->dewi)->getJson('/api/v1/a/'.$this->link->token)->json('data.posts.0.version');
+        $post->fresh()->update(['caption' => 'Other words']);
+        says($this->dewi, $post, ['decision' => 'approve', 'version' => $seen])->assertStatus(409)
+            ->assertJsonPath('code', 'post_changed')->assertJsonPath('post.caption', 'Other words');
+        asWho($this->dewi)->postJson("/api/v1/a/{$this->link->token}/approve-all", ['post_ids' => [$post->ulid], 'versions' => [$post->ulid => $seen]])
+            ->assertOk()->assertJsonPath('data.results.0.approved', false);
+        expect($post->fresh()->approval->value)->toBe('client');
+        Http::assertNothingSent();
+        says($this->dewi, $post, ['decision' => 'approve', 'version' => $post->fresh()->fingerprint()])->assertOk();
+        expect($post->fresh()->approval->value)->toBe('approved');
+    });
+
+    it('does not cancel in the middle of a send', function () {
+        $post = duaPost();
+        Cache::lock("social-post:{$post->id}:approve", 60)->get();
+        Sleep::fake(syncWithCarbon: true);
+        asWho($this->owner)->deleteJson("/api/v1/social-posts/{$post->ulid}")->assertStatus(409);
+        expect($post->fresh()->status->value)->toBe('scheduled');
+    });
+
+    it('does not save an edit over a yes given meanwhile', function (array $edit) {
         $post = duaPost();
         // The yes lands right after the edit read the post.
         $done = false;
@@ -327,9 +367,9 @@ describe('no answer means yes', function () {
                 DB::table('social_posts')->where('id', $post->id)->update(['approval' => 'approved', 'approval_by' => 'Dewi (no answer)']);
             }
         });
-        asWho($this->owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['caption' => 'UNSEEN'])->assertStatus(409);
-        expect($done)->toBeTrue()->and($post->fresh()->caption)->toBe('New beans');
-    });
+        asWho($this->owner)->patchJson("/api/v1/social-posts/{$post->ulid}", $edit)->assertStatus(409);
+        expect($done)->toBeTrue()->and($post->fresh()->caption)->toBe('New beans')->and($post->fresh()->first_comment)->toBeNull();
+    })->with([[['caption' => 'UNSEEN']], [['first_comment' => 'UNSEEN']]]);
 
     it('answers a no with the truth when a yes is being sent', function () {
         $post = duaPost();

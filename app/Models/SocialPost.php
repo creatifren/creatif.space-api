@@ -293,4 +293,16 @@ class SocialPost extends Model implements WorkspaceOwned
         return self::query()->whereKey($this->getKey())->whereNull('failure_notified_at')
             ->update(['failure_notified_at' => now()]) === 1;
     }
+
+    /**
+     * Which version of the post this is: everything a yes is about. An
+     * approver answers the version their page showed, not one saved since.
+     */
+    public function fingerprint(): string
+    {
+        return sha1((string) json_encode([
+            $this->caption, $this->media, $this->type, $this->first_comment, $this->scheduled_at?->getTimestamp(),
+            $this->loadMissing('targets')->targets->sortBy('social_account_id')->map(fn ($t) => [$t->social_account_id, $t->configuration])->values()->all(),
+        ]));
+    }
 }

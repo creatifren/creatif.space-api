@@ -181,6 +181,8 @@ class PublicApprovalController extends Controller
             // Display only now; the signed-in approver is the identity.
             'name' => ['sometimes', 'nullable', 'string', 'max:120'],
             'decision' => ['required', 'in:approve,revise'],
+            // The version their page showed: a yes is for that one.
+            'version' => ['sometimes', 'nullable', 'string', 'max:64'],
             // Pointing at the picture says it too.
             'reason' => [...($request->filled('points') ? [] : ['required_if:decision,revise']), 'nullable', 'string', 'max:5000'],
             ...CommentPoints::rules(),
@@ -197,7 +199,7 @@ class PublicApprovalController extends Controller
      * Free window, bind-on-first-use, idempotent repeats, one audit row.
      * The caller has already checked who the approver is.
      *
-     * @param  array{decision: string, reason?: string|null, note?: string|null, name?: string|null, points?: array<int, array<string, mixed>>|null}  $validated
+     * @param  array{decision: string, version?: string|null, reason?: string|null, note?: string|null, name?: string|null, points?: array<int, array<string, mixed>>|null}  $validated
      * @param  'web'|'mcp'  $source
      */
     public function decideAs(Request $request, SocialApprovalLink $link, string $post, User $approver, array $validated, SocialPostRelay $relay, string $source): JsonResponse
@@ -251,6 +253,10 @@ class PublicApprovalController extends Controller
             $validated['decision'] === 'approve' ? SocialApprovalDecision::APPROVED : SocialApprovalDecision::CHANGES_REQUESTED);
 
         if ($validated['decision'] === 'approve') {
+            $version = $socialPost->fingerprint();
+            if (($validated['version'] ?? $version) !== $version) {
+                return $this->changed($socialPost);
+            }
             // Two approvers: the first yes is kept, the post waits for the other one.
             $first = TwoYes::take($socialPost, $link, $approver, $name);
             if ($first !== null) {
@@ -264,8 +270,14 @@ class PublicApprovalController extends Controller
             }
             $own = $name;
             $name = self::bothNames($socialPost, $name);
-            $outcome = $this->approveFor($link, $socialPost, $name, $relay);
+            $was = $socialPost->approval;
+            $outcome = $this->approveFor($link, $socialPost, $name, $relay, $approver, $version);
             if ($outcome === false) {
+                $socialPost->refresh();
+                if ($socialPost->approval === $was && $socialPost->fingerprint() !== $version) {
+                    return $this->changed($socialPost);
+                }
+
                 // Someone else's request won the race: the same yes is fine.
                 return $this->sameDecision($socialPost->refresh(), $validated)
                     ? $this->current($socialPost)
@@ -346,6 +358,14 @@ class PublicApprovalController extends Controller
         return $post->status === SocialPostStatus::Scheduled && in_array($post->approval, PlanScope::decidableFrom($link), true);
     }
 
+    /** Edited since their page loaded: shown to them again, nothing approved. */
+    private function changed(SocialPost $post): JsonResponse
+    {
+        return response()->json(['message' => self::CHANGED, 'code' => 'post_changed', 'post' => $this->postArray($post->fresh(['targets.account', 'comments.replies']))], 409);
+    }
+
+    private const CHANGED = 'This post changed while you were looking at it. Check it again, then approve.';
+
     private function current(SocialPost $post): JsonResponse
     {
         return response()->json(['data' => $this->postArray($post->fresh(['targets.account', 'comments.replies']))]);
@@ -381,6 +401,9 @@ class PublicApprovalController extends Controller
             'name' => ['sometimes', 'nullable', 'string', 'max:120'],
             'post_ids' => ['required', 'array', 'min:1', 'max:50'],
             'post_ids.*' => ['string'],
+            // { <post id>: the version their page showed }
+            'versions' => ['sometimes', 'array', 'max:50'],
+            'versions.*' => ['string', 'max:64'],
         ]);
         $name = self::displayName($validated['name'] ?? null, $approver);
 
@@ -430,6 +453,12 @@ class PublicApprovalController extends Controller
         $started = microtime(true);
         foreach ($eligible as $post) {
             $defer = microtime(true) - $started >= self::$syncBudget;
+            $version = $post->fingerprint();
+            if (($validated['versions'][$post->ulid] ?? $version) !== $version) {
+                $results[] = ['id' => $post->ulid, 'approved' => false, 'message' => self::CHANGED];
+
+                continue;
+            }
             if ($post->scheduled_at !== null && TwoYes::take($post, $link, $approver, $shown) !== null) {
                 ApproverGate::record($request, $link, $post, SocialApprovalDecision::APPROVED, $approver, $shown);
                 $results[] = ['id' => $post->ulid, 'approved' => true, 'message' => null];
@@ -437,7 +466,7 @@ class PublicApprovalController extends Controller
                 continue;
             }
             $name = self::bothNames($post, $shown);
-            $outcome = $this->approveFor($link, $post, $name, $relay, $defer);
+            $outcome = $this->approveFor($link, $post, $name, $relay, $approver, $version, $defer);
             $deferred = $deferred || ($defer && $outcome === true);
             $results[] = [
                 'id' => $post->ulid,
@@ -477,7 +506,7 @@ class PublicApprovalController extends Controller
      * provider refusal) goes to the owner, never to the client: their page
      * is not where the editor's Credits are discussed.
      */
-    private function approveFor(SocialApprovalLink $link, SocialPost $post, string $name, SocialPostRelay $relay, bool $defer = false): bool|string
+    private function approveFor(SocialApprovalLink $link, SocialPost $post, string $name, SocialPostRelay $relay, User $approver, string $version, bool $defer = false): bool|string
     {
         // Approve-all included: a post with no time is never sent by a yes.
         if ($post->scheduled_at === null) {
@@ -485,7 +514,10 @@ class PublicApprovalController extends Controller
         }
 
         try {
-            $approved = $relay->approve($post, $name, PlanScope::decidableFrom($link), holdBeyondHorizon: true, deferSend: $defer);
+            // Asked again with the post locked: the other approver may have said
+            // no, or the owner saved an edit, while this yes was on its way.
+            $approved = $relay->approve($post, $name, PlanScope::decidableFrom($link), holdBeyondHorizon: true, deferSend: $defer,
+                still: fn (SocialPost $p): bool => $p->unsetRelation('targets')->fingerprint() === $version && TwoYes::completes($p, $link, $approver));
 
             // A slot further out than the relay takes: the yes stands and
             // the post goes out by itself once it is close enough. The
@@ -789,6 +821,7 @@ class PublicApprovalController extends Controller
             'local_date' => PlanScope::when($post)?->setTimezone($tz)->format('Y-m-d'),
             'scheduled_at' => $post->scheduled_at?->toIso8601String(),
             'approval' => $post->approval?->value,
+            'version' => $post->fingerprint(),
             'approval_by' => $post->approval_by,
             'approval_at' => $post->approval_at?->toIso8601String(),
             // Two approvers: who said yes already; the post waits for the other one.

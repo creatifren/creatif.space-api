@@ -648,8 +648,8 @@ class SocialPostController extends Controller
         if (array_key_exists('first_comment', $validated)) {
             $socialPost->first_comment = trim((string) $validated['first_comment']) ?: null;
             unset($validated['first_comment']);
-            if ($validated === [] || array_keys($validated) === ['labels']) {
-                $socialPost->save();
+            if (($validated === [] || array_keys($validated) === ['labels']) && ! self::savedWhileWaiting($socialPost, fn () => $socialPost->save())) {
+                return self::justApproved();
             }
         }
 
@@ -768,23 +768,9 @@ class SocialPostController extends Controller
         }
 
         $from = $socialPost->scheduled_at;
-        // Approved while this edit was on its way: they said yes to the other
-        // words, so these are not saved over it.
-        $waiting = [SocialPostApproval::Awaiting, SocialPostApproval::Client, SocialPostApproval::Revision];
-        $saved = DB::transaction(function () use ($socialPost, $caption, $scheduledAt, $validated, $waiting): bool {
-            if (in_array($socialPost->approval, $waiting, true)) {
-                $current = SocialPost::query()->whereKey($socialPost->id)->lockForUpdate()->first(['id', 'approval'])?->approval;
-                if (! in_array($current, $waiting, true)) {
-                    return false;
-                }
-            }
-            $socialPost->update(['caption' => $caption, 'scheduled_at' => $scheduledAt]
-                + (array_key_exists('labels', $validated) ? ['labels' => $validated['labels']] : []));
-
-            return true;
-        });
-        if (! $saved) {
-            return response()->json(['message' => 'This post was approved while you were editing, so your changes were not saved. Reload it to see the approved version.', 'code' => 'just_approved'], 409);
+        if (! self::savedWhileWaiting($socialPost, fn () => $socialPost->update(['caption' => $caption, 'scheduled_at' => $scheduledAt]
+            + (array_key_exists('labels', $validated) ? ['labels' => $validated['labels']] : [])))) {
+            return self::justApproved();
         }
 
         // Changes were asked for and the owner made them: the client is
@@ -810,6 +796,30 @@ class SocialPostController extends Controller
         }
 
         return new SocialPostResource($socialPost->load('targets.account'));
+    }
+
+    /**
+     * Save an edit, unless the post was waiting when this request read it and
+     * was approved since: they said yes to the other words.
+     */
+    private static function savedWhileWaiting(SocialPost $post, \Closure $save): bool
+    {
+        $waiting = [SocialPostApproval::Awaiting, SocialPostApproval::Client, SocialPostApproval::Revision];
+
+        return DB::transaction(function () use ($post, $save, $waiting): bool {
+            if (in_array($post->approval, $waiting, true)
+                && ! in_array(SocialPost::query()->whereKey($post->id)->lockForUpdate()->first(['id', 'approval'])?->approval, $waiting, true)) {
+                return false;
+            }
+            $save();
+
+            return true;
+        });
+    }
+
+    private static function justApproved(): JsonResponse
+    {
+        return response()->json(['message' => 'This post was approved while you were editing, so your changes were not saved. Reload it to see the approved version.', 'code' => 'just_approved'], 409);
     }
 
     /**
@@ -1171,43 +1181,46 @@ class SocialPostController extends Controller
     ): JsonResponse {
         Gate::allowIf(fn ($user) => $socialPost->user_id === $user->id);
 
-        // A failed post never went out and its publishes already came back
-        // with the failure: nothing to cancel, so it is simply removed.
-        if ($socialPost->status === SocialPostStatus::Failed) {
-            $socialPost->delete();
+        // Not in the middle of a send: it would go out anyway.
+        return SocialPostRelay::whileNotSending($socialPost, function () use ($socialPost, $providers): JsonResponse {
+            // A failed post never went out and its publishes already came back
+            // with the failure: nothing to cancel, so it is simply removed.
+            if ($socialPost->status === SocialPostStatus::Failed) {
+                $socialPost->delete();
+
+                return response()->json(null, 204);
+            }
+
+            if ($socialPost->status === SocialPostStatus::Published) {
+                return $this->unpublish($socialPost, $providers);
+            }
+
+            if ($socialPost->status !== SocialPostStatus::Scheduled) {
+                return response()->json([
+                    'message' => 'Only scheduled posts can be cancelled.',
+                ], 422);
+            }
+
+            $sent = $socialPost->provider_post_id !== null;
+            if ($sent) {
+                $providers->for($socialPost)->deletePost($socialPost->provider_post_id);
+            }
+
+            DB::transaction(function () use ($socialPost, $sent) {
+                $socialPost->update(['status' => SocialPostStatus::Cancelled]);
+
+                // Only a post that was handed over was charged.
+                if ($sent) {
+                    Credits::returnSend(
+                        $socialPost,
+                        $socialPost->targets()->where('status', SocialPostTargetStatus::Pending)->get(),
+                        'Cancelled before it went out',
+                    );
+                }
+            });
 
             return response()->json(null, 204);
-        }
-
-        if ($socialPost->status === SocialPostStatus::Published) {
-            return $this->unpublish($socialPost, $providers);
-        }
-
-        if ($socialPost->status !== SocialPostStatus::Scheduled) {
-            return response()->json([
-                'message' => 'Only scheduled posts can be cancelled.',
-            ], 422);
-        }
-
-        $sent = $socialPost->provider_post_id !== null;
-        if ($sent) {
-            $providers->for($socialPost)->deletePost($socialPost->provider_post_id);
-        }
-
-        DB::transaction(function () use ($socialPost, $sent) {
-            $socialPost->update(['status' => SocialPostStatus::Cancelled]);
-
-            // Only a post that was handed over was charged.
-            if ($sent) {
-                Credits::returnSend(
-                    $socialPost,
-                    $socialPost->targets()->where('status', SocialPostTargetStatus::Pending)->get(),
-                    'Cancelled before it went out',
-                );
-            }
         });
-
-        return response()->json(null, 204);
     }
 
     /**

@@ -351,19 +351,20 @@ class SocialPostRelay
      * must answer before the web server's timeout cuts it off halfway.
      *
      * @param  list<SocialPostApproval>  $from  the states this caller may approve out of
+     * @param  (Closure(SocialPost): bool)|null  $still  asked again inside the lock, on the post as it is then
      *
      * @throws ConnectionException
      * @throws ValidationException when the Credits do not cover it
      * @throws AccountReconnectRequired when a destination is not usable
      */
-    public function approve(SocialPost $post, string $by, array $from, bool $holdBeyondHorizon = false, bool $deferSend = false): bool
+    public function approve(SocialPost $post, string $by, array $from, bool $holdBeyondHorizon = false, bool $deferSend = false, ?Closure $still = null): bool
     {
-        return Cache::lock("social-post:{$post->id}:approve", self::SEND_LOCK)->block(10, function () use ($post, $by, $from, $holdBeyondHorizon, $deferSend): bool {
+        return Cache::lock("social-post:{$post->id}:approve", self::SEND_LOCK)->block(10, function () use ($post, $by, $from, $holdBeyondHorizon, $deferSend, $still): bool {
             // Fresh state, not whatever this caller loaded earlier; `send`
             // reads the owner for the Credits check.
             $post->refresh()->loadMissing('user');
 
-            if ($post->status !== SocialPostStatus::Scheduled || ! in_array($post->approval, $from, true)) {
+            if ($post->status !== SocialPostStatus::Scheduled || ! in_array($post->approval, $from, true) || ($still !== null && ! $still($post))) {
                 return false;
             }
 
