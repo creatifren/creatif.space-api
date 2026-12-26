@@ -2,12 +2,14 @@
 
 use App\Notifications\OpsBackupFailed;
 use App\Support\DbBackupStatus;
-use Illuminate\Database\Events\MigrationsStarted;
+use Illuminate\Console\Command;
 use Illuminate\Process\PendingProcess;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Process;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 
 /* The daily copy of the database off the server (23 Dec 2026). mysqldump is faked: it writes the result file. */
@@ -149,44 +151,72 @@ it('does nothing on another kind of database', function () {
     Process::assertNothingRan();
 });
 
-/** What `migrate` does first, with the app in this environment. */
-function dbbMigrationsStart(string $environment, array $options = []): void
+/** A real `migrate` with one new migration, the app in this environment. */
+function dbbMigrate(string $environment, array $options = []): int
 {
+    $dir = sys_get_temp_dir().'/cs-mig-'.uniqid();
+    mkdir($dir);
+    file_put_contents($dir.'/2030_01_01_000000_dbb_probe.php', "<?php return new class extends Illuminate\\Database\\Migrations\\Migration { public function up(): void { Illuminate\\Support\\Facades\\Schema::create('dbb_probe', fn (\$t) => \$t->id()); } };");
     $app = app();
     $before = $app['env'];
-    $default = config('database.default');
-    config(['database.connections.dbb' => ['driver' => 'mysql', 'host' => '127.0.0.1', 'port' => 3306, 'database' => 'cs', 'username' => 'cs', 'password' => 'x'], 'database.default' => 'dbb']);
     $app['env'] = $environment;
     try {
-        event(new MigrationsStarted('up', $options));
+        return Artisan::call('migrate', ['--path' => $dir, '--realpath' => true, '--force' => true, ...$options]);
     } finally {
         $app['env'] = $before;
-        config(['database.default' => $default]);
+        unlink($dir.'/2030_01_01_000000_dbb_probe.php');
+        rmdir($dir);
     }
 }
 
-it('copies the database before migrations run in production, however fresh the last copy is', function () {
-    dbbDump("-- Dump completed\n");
-    dbbRun();
-    $this->travel(1)->minutes();
+/** db:backup answers this; how often it was asked. */
+function dbbAnswers(int $code): object
+{
+    $asked = (object) ['times' => 0];
+    Artisan::registerCommand(new class($asked, $code) extends Command
+    {
+        protected $signature = 'db:backup {--if-older=0}';
 
-    dbbMigrationsStart('production');
+        public function __construct(private object $asked, private int $code)
+        {
+            parent::__construct();
+        }
 
-    expect(Storage::disk('backups')->allFiles())->toHaveCount(2);
+        public function handle(): int
+        {
+            $this->asked->times++;
+
+            return $this->code;
+        }
+    });
+
+    return $asked;
+}
+
+it('copies the database before a migration in production', function () {
+    $asked = dbbAnswers(0);
+
+    expect(dbbMigrate('production'))->toBe(0)
+        ->and($asked->times)->toBe(1)
+        ->and(Schema::hasTable('dbb_probe'))->toBeTrue();
 });
 
-it('stops the migration when the copy fails', function () {
-    dbbDump('', 2, 'Access denied');
+it('changes nothing in the database when the copy fails', function () {
+    dbbAnswers(1);
 
-    expect(fn () => dbbMigrationsStart('production'))->toThrow(RuntimeException::class, 'no migration ran');
+    expect(fn () => dbbMigrate('production'))->toThrow(RuntimeException::class, 'no migration ran');
+    expect(Schema::hasTable('dbb_probe'))->toBeFalse();
 });
 
-it('makes no copy outside production or for a dry run', function () {
-    dbbDump("-- Dump completed\n");
+it('makes no copy outside production, for a dry run, or on an empty database', function () {
+    $asked = dbbAnswers(1);
 
-    dbbMigrationsStart('testing');
-    dbbMigrationsStart('staging');
-    dbbMigrationsStart('production', ['pretend' => true]);
+    dbbMigrate('production', ['--pretend' => true]);
+    DB::table('migrations')->delete();
+    dbbMigrate('production');
+    Schema::drop('dbb_probe');
+    DB::table('migrations')->delete();
+    dbbMigrate('staging');
 
-    expect(Storage::disk('backups')->allFiles())->toBe([]);
+    expect($asked->times)->toBe(0);
 });

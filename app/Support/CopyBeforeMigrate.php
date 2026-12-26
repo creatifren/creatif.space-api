@@ -5,6 +5,8 @@ namespace App\Support;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Events\MigrationsStarted;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 
 /**
@@ -20,6 +22,10 @@ final class CopyBeforeMigrate
     public function handle(MigrationsStarted $event): void
     {
         if (! $this->app->environment('production') || ($event->options['pretend'] ?? false)) {
+            return;
+        }
+        // A brand-new database: nothing to copy yet, and no cache table to note it in.
+        if (! Schema::hasTable('migrations') || DB::table('migrations')->doesntExist()) {
             return;
         }
         if (Artisan::call('db:backup') !== 0) {
