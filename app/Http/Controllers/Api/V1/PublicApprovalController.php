@@ -24,6 +24,7 @@ use App\Support\ApproverSignIn;
 use App\Support\CommentPoints;
 use App\Support\Credits;
 use App\Support\Ideas;
+use App\Support\InstagramExtras;
 use App\Support\Media\MediaLinks;
 use App\Support\PlanQuota;
 use App\Support\PlanScope;
@@ -830,6 +831,8 @@ class PublicApprovalController extends Controller
                 'platform' => $t->account->platform,
                 'username' => $t->account->username,
                 'caption' => $t->configuration['caption'] ?? null,
+                // Who is tagged or invited, and where: part of what they say yes to.
+                'instagram' => InstagramExtras::shown($t->configuration, $post->media),
                 // v7 (UX review E1): the text that goes out on this account,
                 // and whether it differs from the post's caption.
                 'caption_effective' => ($t->configuration['caption'] ?? null) ?: $post->caption,

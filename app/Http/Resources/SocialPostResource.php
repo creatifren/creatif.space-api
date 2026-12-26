@@ -9,6 +9,7 @@ use App\Models\SocialPost;
 use App\Models\SocialPostTarget;
 use App\Support\ClientBadges;
 use App\Support\Ideas;
+use App\Support\InstagramExtras;
 use App\Support\Media\MediaLinks;
 use App\Support\Media\PostMediaVariants;
 use App\Support\PostDelivery;
@@ -85,6 +86,8 @@ class SocialPostResource extends JsonResource
                     'caption' => is_array($target->configuration) && isset($target->configuration['caption'])
                         ? (string) $target->configuration['caption']
                         : null,
+                    // Instagram: people tagged, co-authors and place; null when none.
+                    'instagram' => InstagramExtras::shown($target->configuration, $this->media),
                     'status' => $target->status,
                     // v10.2 First comment on this account: posted | failed | skipped | pending | null (none asked).
                     'first_comment' => self::firstComment($this->resource, $target),

@@ -24,6 +24,7 @@ use App\Support\ClientBadges;
 use App\Support\Credits;
 use App\Support\Insight\InsightCollector;
 use App\Support\Insight\PostMetrics;
+use App\Support\InstagramExtras;
 use App\Support\Media\MediaLinks;
 use App\Support\Media\PostMediaVariants;
 use App\Support\PlanQuota;
@@ -256,6 +257,8 @@ class SocialPostController extends Controller
             'options.*.board_id' => ['sometimes', 'string', 'max:64'],
             'options.*.title' => ['sometimes', 'string', 'max:100'],
             'options.*.link' => ['sometimes', 'url:https,http', 'max:2000'],
+            // Instagram: people on the picture, co-authors, a place.
+            ...InstagramExtras::rules(),
             'media' => ['sometimes', 'array', 'max:10'],
             'media.*.url' => ['required', 'url:https'],
             // A video's cover, handed to the platforms that take one.
@@ -354,7 +357,7 @@ class SocialPostController extends Controller
 
         $captions = $validated['captions'] ?? [];
         $options = array_map(
-            fn ($o) => array_intersect_key((array) $o, array_flip(['board_id', 'title', 'link'])),
+            fn ($o) => InstagramExtras::store(array_intersect_key((array) $o, array_flip(self::OPTIONS)), $validated['media'] ?? null),
             $validated['options'] ?? [],
         );
 
@@ -532,6 +535,8 @@ class SocialPostController extends Controller
             'options.*.board_id' => ['sometimes', 'string', 'max:64'],
             'options.*.title' => ['sometimes', 'string', 'max:100'],
             'options.*.link' => ['sometimes', 'url:https,http', 'max:2000'],
+            // Instagram: people on the picture, co-authors, a place.
+            ...InstagramExtras::rules(),
         ]);
 
         if (array_key_exists('file_ids', $validated)) {
@@ -590,9 +595,18 @@ class SocialPostController extends Controller
                 throw ValidationException::withMessages(['options' => 'Options name channels that are not on this post.']);
             }
             foreach ($socialPost->targets as $target) {
-                $set = array_intersect_key((array) ($validated['options'][$target->account?->ulid] ?? []), array_flip(['board_id', 'title', 'link']));
+                $set = InstagramExtras::store(
+                    array_intersect_key((array) ($validated['options'][$target->account?->ulid] ?? []), array_flip(self::OPTIONS)),
+                    array_key_exists('media', $validated) ? $validated['media'] : $socialPost->media,
+                );
                 if ($set !== []) {
-                    $target->update(['configuration' => array_merge($target->configuration ?? [], $set)]);
+                    // An Instagram option sent empty takes it off the post.
+                    $merged = array_filter(
+                        array_merge($target->configuration ?? [], $set),
+                        fn ($v, $k) => ! in_array($k, InstagramExtras::KEYS, true) || ($v !== null && $v !== []),
+                        ARRAY_FILTER_USE_BOTH,
+                    );
+                    $target->update(['configuration' => $merged === [] ? null : $merged]);
                 }
             }
             unset($validated['options']);
@@ -846,6 +860,9 @@ class SocialPostController extends Controller
 
         Activity::log($user, ActivityAction::PostRevise, self::EDITED_AFTER_REVISION, 'social_post', $post->ulid);
     }
+
+    /** What `options.{account}` may hold: a Pin's board, title and link; Instagram's people and place. */
+    private const OPTIONS = ['board_id', 'title', 'link', ...InstagramExtras::KEYS];
 
     public const EDITED_AFTER_REVISION = 'Edited after changes requested';
 
@@ -1426,7 +1443,7 @@ class SocialPostController extends Controller
     {
         $config = array_filter(
             (isset($captions[$ulid]) ? ['caption' => $captions[$ulid]] : []) + ($options[$ulid] ?? []),
-            fn ($v) => $v !== null && $v !== '',
+            fn ($v) => $v !== null && $v !== '' && $v !== [],
         );
 
         return $config === [] ? null : $config;
