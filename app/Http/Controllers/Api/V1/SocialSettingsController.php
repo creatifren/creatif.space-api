@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\SocialPost;
 use App\Models\User;
+use App\Support\CaptionStyle;
+use App\Support\ReplyStyle;
 use App\Support\Workspace;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -27,7 +29,7 @@ class SocialSettingsController extends Controller
      * client ({id, name, tags, client_id}), Compose's Hashtags button;
      * `first_comment` — Compose shows a First comment field (off by default).
      */
-    private const EMPTY = ['timetable' => [], 'labels' => [], 'templates' => [], 'views' => [], 'approval_default' => true, 'remind_approver' => true, 'saved_replies' => [], 'hashtag_sets' => [], 'first_comment' => false, 'reply_style' => null, 'caption_style' => null, 'saved_captions' => []];
+    private const EMPTY = ['timetable' => [], 'labels' => [], 'templates' => [], 'views' => [], 'approval_default' => true, 'remind_approver' => true, 'saved_replies' => [], 'hashtag_sets' => [], 'first_comment' => false, 'important_days' => true, 'reply_style' => null, 'caption_style' => null, 'saved_captions' => []];
 
     public function show(Request $request): JsonResponse
     {
@@ -74,6 +76,8 @@ class SocialSettingsController extends Controller
             'hashtag_sets.*.tags.*' => ['string', 'min:1', 'max:100'],
             'hashtag_sets.*.client_id' => ['present', 'nullable', 'string', 'max:26'],
             'first_comment' => ['sometimes', 'boolean'],
+            // Ideas from important days, a week ahead (Rizal 26 Dec 2026).
+            'important_days' => ['sometimes', 'boolean'],
             // v1.32 Saved captions (Compose › Saved; More › Post settings): text snippets, optionally per label.
             'saved_captions' => ['sometimes', 'array', 'max:200'],
             'saved_captions.*.id' => ['sometimes', 'nullable', 'string', 'max:40'],
@@ -81,9 +85,9 @@ class SocialSettingsController extends Controller
             'saved_captions.*.text' => ['required', 'string', 'min:1', 'max:2200'],
             'saved_captions.*.label_id' => ['sometimes', 'nullable', 'string', 'max:26'],
             // v10.6 Preferences › Reply style: the workspace default for AI replies.
-            ...\App\Support\ReplyStyle::rules('reply_style'),
+            ...ReplyStyle::rules('reply_style'),
             // v10.9.2 Preferences › Caption style: the default for Improve with AI (per client: client labels).
-            ...\App\Support\CaptionStyle::rules('caption_style'),
+            ...CaptionStyle::rules('caption_style'),
             'renamed' => ['sometimes', 'array', 'max:50'],
             'renamed.*' => ['string', 'max:40'],
         ]);
@@ -107,12 +111,12 @@ class SocialSettingsController extends Controller
             $validated['saved_captions'] = self::savedCaptions($owner, $validated['saved_captions']);
         }
         if (array_key_exists('reply_style', $validated)) {
-            $validated['reply_style'] = \App\Support\ReplyStyle::clean($validated['reply_style']);
+            $validated['reply_style'] = ReplyStyle::clean($validated['reply_style']);
         }
         if (array_key_exists('caption_style', $validated)) {
-            $validated['caption_style'] = \App\Support\CaptionStyle::clean($validated['caption_style']);
+            $validated['caption_style'] = CaptionStyle::clean($validated['caption_style']);
         }
-        foreach (['approval_default', 'remind_approver', 'first_comment'] as $flag) {
+        foreach (['approval_default', 'remind_approver', 'first_comment', 'important_days'] as $flag) {
             if (array_key_exists($flag, $validated)) {
                 $validated[$flag] = (bool) $validated[$flag];
             }
