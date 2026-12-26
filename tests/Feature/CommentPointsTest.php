@@ -40,6 +40,11 @@ it('keeps the points with the words, numbered, and says when a picture was repla
     ask(['reason' => 'Two things', 'points' => $points])->assertOk();
     expect(SocialPostComment::query()->count())->toBe(1);
 
+    // Same words, moved: that is a new request.
+    ask(['reason' => 'Two things', 'points' => [['slide' => 1, 'x' => 50, 'y' => 80, 'text' => 'Logo bigger'], $points[1]]])->assertOk();
+    expect(SocialPostComment::query()->count())->toBe(2)->and(SocialPostComment::query()->latest('id')->first()->points[0]['x'])->toEqual(50);
+    SocialPostComment::query()->latest('id')->first()->delete();
+
     // The owner replaces photo 2: its number is no longer drawn, the words stay.
     $this->post->fresh()->update(['media' => [['url' => 'https://assets.creatif.test/a.jpg?sig=new'], ['url' => 'https://assets.creatif.test/c.jpg']]]);
     $owner = $this->actingAs($this->owner)->getJson("/api/v1/social-posts/{$this->post->ulid}/comments")->assertOk()->json('data.0.points');

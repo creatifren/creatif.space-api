@@ -70,6 +70,19 @@ final class CommentPoints
     }
 
     /**
+     * The same places? The words are compared in the body.
+     *
+     * @param  list<array<string, mixed>>|null  $a
+     * @param  list<array<string, mixed>>|null  $b
+     */
+    public static function samePlaces(?array $a, ?array $b): bool
+    {
+        $places = fn (?array $points) => array_map(fn (array $p) => [(int) $p['slide'], (float) $p['x'], (float) $p['y']], $points ?? []);
+
+        return $places($a) === $places($b);
+    }
+
+    /**
      * As shown. `current` = that picture is still on the post, so the number
      * can be drawn on it; after the picture is replaced it is a list of words.
      *

@@ -207,7 +207,7 @@ class PublicApprovalController extends Controller
 
         // The same decision again (a retry, a beacon after the fetch, a
         // double tap) is answered with where the post stands, not refused.
-        if ($this->sameDecision($socialPost, $validated)) {
+        if ($this->sameDecision($socialPost, $validated, $points)) {
             return $this->current($socialPost);
         }
 
@@ -297,8 +297,9 @@ class PublicApprovalController extends Controller
      * changes and the client's latest word on it is this same reason.
      *
      * @param  array<string, mixed>  $validated
+     * @param  list<array{slide: int, x: float, y: float, text: string, file: string|null}>|null  $points
      */
-    private function sameDecision(SocialPost $post, array $validated): bool
+    private function sameDecision(SocialPost $post, array $validated, ?array $points = null): bool
     {
         if ($validated['decision'] === 'approve') {
             return $post->approval === SocialPostApproval::Approved;
@@ -310,7 +311,8 @@ class PublicApprovalController extends Controller
 
         $last = $post->comments()->whereNull('parent_id')->where('role', 'APPROVER')->latest('id')->first();
 
-        return $last !== null && trim((string) $last->body) === trim((string) ($validated['reason'] ?? ''));
+        return $last !== null && trim((string) $last->body) === trim((string) ($validated['reason'] ?? ''))
+            && CommentPoints::samePlaces($last->points, $points);
     }
 
     private function current(SocialPost $post): JsonResponse
@@ -696,7 +698,7 @@ class PublicApprovalController extends Controller
                 && ($t->configuration['caption'] ?? null) !== '' && $t->configuration['caption'] !== $post->caption),
             'comments' => $post->comments
                 ->filter(fn (SocialPostComment $c) => $c->resolved_at === null)
-                ->map(fn (SocialPostComment $c) => $c->toPublicArray())->values()->all(),
+                ->map(fn (SocialPostComment $c) => $c->setRelation('post', $post)->toPublicArray())->values()->all(),
         ];
     }
 
