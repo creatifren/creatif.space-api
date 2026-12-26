@@ -8,6 +8,8 @@ use App\Models\Subscription;
 use App\Models\User;
 use App\Notifications\BillingNeedsReview;
 use App\Notifications\SubscriptionStarted;
+use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
 
@@ -137,22 +139,47 @@ it('ends a refunded plan that was already set to end', function () {
     expect(planScreen($this->owner)[0])->toBe('free');
 });
 
-it('keeps the plan when the refunded payment was a duplicate or an older month, and tells staff', function (string $secondFrom, string $refunded) {
+it('keeps the plan when the refunded payment was a duplicate or an older month, and tells staff', function (string $secondFrom, string $refunded, string $product, string $says) {
     $staff = User::factory()->create();
     $staff->forceFill(['is_staff' => true])->save();
     buyPro($this->owner);
     $this->travelTo($secondFrom);
-    pay($this->owner, 'pro_monthly', 'tran_second', 999, $secondFrom);
+    pay($this->owner, $product, 'tran_second', 999, $secondFrom);
 
     refundOf($refunded, 999);
 
-    expect(planScreen($this->owner)[0])->toBe('pro');
+    expect(planScreen($this->owner)[0])->toBe($product === 'max_monthly' ? 'max' : 'pro');
     Notification::assertSentToTimes($staff, BillingNeedsReview::class, 1);
+    Notification::assertSentTo($staff, BillingNeedsReview::class, fn ($n) => str_contains((string) json_encode(get_object_vars($n)), $says));
     Http::assertNotSent(fn ($r) => str_ends_with($r->url(), '/cancel'));
 })->with([
-    'charged twice the same day' => ['2026-12-25 09:05:00', 'tran_second'],
-    'the month before' => ['2027-01-25 09:00:00', 'tran_first'],
+    'charged twice the same day' => ['2026-12-25 09:05:00', 'tran_second', 'pro_monthly', 'a double charge'],
+    'the month before' => ['2027-01-25 09:00:00', 'tran_first', 'pro_monthly', 'an earlier period'],
+    'a plan change' => ['2026-12-25 11:00:00', 'tran_second', 'max_monthly', 'IS STILL RUNNING'],
 ]);
+
+it('does not give a refunded plan back when a late past_due event arrives', function () {
+    buyPro($this->owner);
+    $sub = Subscription::query()->sole();
+    refundOf('tran_first', 999);
+    $event = $this->replay->event('subscription.scheduled_cancel', [
+        'subscription_id' => $sub->creem_subscription_id, 'subscription_ulid' => $sub->ulid, 'customer_id' => 'cust_journey',
+        'product' => (string) config('services.creem.products.pro_monthly'),
+        'period_start' => $sub->current_period_start->toIso8601String(), 'period_end' => $sub->current_period_end->toIso8601String(),
+    ]);
+    $event['eventType'] = 'subscription.past_due';
+    expect($this->replay->send($event))->toBe(200)->and(planScreen($this->owner)[0])->toBe('free');
+});
+
+it('takes a subscription that is over at Creem already as done, but not one only set to end', function (string $status, bool $done) {
+    buyPro($this->owner);
+    $sub = Subscription::query()->sole();
+    Http::swap(new Factory);
+    Http::fake(['*/cancel' => Http::response([], 400), '*' => Http::response(['id' => $sub->creem_subscription_id, 'status' => $status])]);
+    $run = fn () => app()->call([new EndRefundedPlan($sub, 'evt_1'), 'handle']);
+    $done ? $run() : expect($run)->toThrow(RequestException::class);
+    expect(true)->toBeTrue();
+})->with([['canceled', true], ['scheduled_cancel', false], ['active', false]]);
 
 it('leaves the plan alone after a partial refund', function () {
     buyPro($this->owner);

@@ -320,6 +320,10 @@ class CreemWebhookController extends Controller
                 $subscription->update(['status' => SubscriptionStatus::Expired]);
             }
         } elseif ($type === 'subscription.past_due') {
+            // A late event must not hand a refunded plan back for the days of grace.
+            if ($this->endedByRefund($subscription)) {
+                return;
+            }
             if ($subscription->status !== SubscriptionStatus::PastDue) {
                 // A fixed window: Creem retries the card meanwhile, and the
                 // expiry job ends access once it closes, whatever Creem says.
@@ -360,7 +364,7 @@ class CreemWebhookController extends Controller
             ->exists();
         if ($covered) {
             BillingNeedsReview::staff($event['eventType'], $event['id'],
-                "Invoice {$invoice->number} was refunded in full. Another payment covers this period, so the plan stays on.");
+                "Invoice {$invoice->number} was refunded in full. ".$this->whyKept($invoice, $subscription));
 
             return;
         }
@@ -374,6 +378,43 @@ class CreemWebhookController extends Controller
         if ($subscription->creem_subscription_id !== null) {
             EndRefundedPlan::dispatch($subscription, (string) $event['id'])->afterCommit();
         }
+    }
+
+    private function endedByRefund(Subscription $subscription): bool
+    {
+        $start = $subscription->current_period_start;
+        $here = fn () => $subscription->invoices()->when($start !== null, fn ($q) => $q->where('paid_at', '>=', $start->subDay()));
+
+        return $subscription->status === SubscriptionStatus::Expired
+            && $here()->where('status', InvoiceStatus::Refunded)->exists()
+            && ! $here()->where('status', InvoiceStatus::Paid)->where('amount', '>', 0)->exists();
+    }
+
+    /** What the refunded payment bought, so staff know whether there is something to do. */
+    private function whyKept(Invoice $invoice, Subscription $subscription): string
+    {
+        $bought = function (Invoice $i): array {
+            $raw = (array) ($i->raw_notification ?? []);
+            $product = $raw['product'] ?? null;
+            $from = $raw['current_period_start_date'] ?? null;
+
+            return [is_array($product) ? ($product['id'] ?? null) : $product, is_string($from) ? CarbonImmutable::parse($from) : null];
+        };
+        [$product, $from] = $bought($invoice);
+        $start = $subscription->current_period_start;
+        if ($from !== null && $start !== null && $from->lt($start->subDay())) {
+            return 'It paid for an earlier period, so the plan stays on.';
+        }
+        $twice = $product !== null && $subscription->invoices()->whereKeyNot($invoice->id)->where('status', InvoiceStatus::Paid)->get()
+            ->contains(function (Invoice $i) use ($bought, $product, $from): bool {
+                [$other, $otherFrom] = $bought($i);
+
+                return $other === $product && $from !== null && $otherFrom !== null && $from->diffInDays($otherFrom, true) <= 1;
+            });
+
+        return $twice
+            ? 'Another payment for the same plan covers this period (a double charge), so the plan stays on.'
+            : "This was a plan change: {$subscription->plan->name} ({$subscription->billing_period->value}) IS STILL RUNNING on another payment. Decide what the customer keeps, and change or cancel it in Creem.";
     }
 
     private function localSubscription(array $object): Subscription

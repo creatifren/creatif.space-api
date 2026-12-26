@@ -2,7 +2,6 @@
 
 namespace App\Support;
 
-use App\Casts\UtcDateTime;
 use App\Enums\SocialPostApproval;
 use App\Enums\SocialPostStatus;
 use App\Models\ClientLabel;
@@ -22,18 +21,18 @@ final class PostingDays
 
     /**
      * Each label's coming days, today first, in the owner's timezone. Labels
-     * without posting days are left out.
+     * without posting days, or without an account to post on, are left out.
      *
      * @param  iterable<ClientLabel>  $labels  with accounts loaded, all of one owner
      * @return array<int, list<array{date: string, state: string, post_id: string|null}>> by label id; state: post, waiting, empty or none
      */
     public static function for(User $owner, iterable $labels, int $days = self::DAYS): array
     {
-        $labels = collect($labels)->filter(fn (ClientLabel $l) => ($l->posting_days ?? []) !== []);
+        $labels = collect($labels)->filter(fn (ClientLabel $l) => ($l->posting_days ?? []) !== [] && $l->accounts->isNotEmpty());
         if ($labels->isEmpty()) {
             return [];
         }
-        $tz = WeeklyDigest::timezone($owner);
+        $tz = MorningSummary::timezone($owner);
         $today = CarbonImmutable::now($tz)->startOfDay();
         $accounts = $labels->flatMap(fn (ClientLabel $l) => $l->accounts->pluck('id'))->unique()->values()->all();
 
@@ -41,18 +40,18 @@ final class PostingDays
         $posts = $accounts === [] ? collect() : SocialPost::query()->real()
             ->where('user_id', $owner->id)
             ->whereIn('status', [SocialPostStatus::Scheduled, SocialPostStatus::Published])
-            ->where('scheduled_at', '>=', UtcDateTime::bind($today))
-            ->where('scheduled_at', '<', UtcDateTime::bind($today->addDays($days)))
+            // With no slot (Publish now), the day it was made.
+            ->tap(fn ($q) => PlanScope::whereWithin($q, $today, $today->addDays($days)))
             ->whereHas('targets', fn ($q) => $q->whereIn('social_account_id', $accounts))
             ->with('targets:id,social_post_id,social_account_id')
             ->orderBy('scheduled_at')
-            ->get(['id', 'ulid', 'status', 'approval', 'scheduled_at']);
+            ->get(['id', 'ulid', 'status', 'approval', 'scheduled_at', 'created_at']);
 
         $out = [];
         foreach ($labels as $label) {
             $own = $label->accounts->pluck('id');
             $byDay = $posts->filter(fn (SocialPost $p) => $p->targets->pluck('social_account_id')->intersect($own)->isNotEmpty())
-                ->groupBy(fn (SocialPost $p) => CarbonImmutable::instance($p->scheduled_at)->setTimezone($tz)->format('Y-m-d'));
+                ->groupBy(fn (SocialPost $p) => PlanScope::when($p)?->setTimezone($tz)->format('Y-m-d') ?? '');
             for ($i = 0; $i < $days; $i++) {
                 $day = $today->addDays($i);
                 $here = $byDay->get($day->format('Y-m-d'));

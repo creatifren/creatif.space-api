@@ -81,6 +81,24 @@ it('does not count another client’s or another person’s post', function () {
     expect(daysOf($this->label)['14'])->toBe('empty');
 });
 
+it('counts posts sent with Publish now, partly failed ones, and no label without accounts', function () {
+    $this->label->update(['posting_days' => [4, 6]]); // Thu (today), Sat
+    okPost('2026-11-12 09:00', ['scheduled_at' => null, 'status' => 'published']);
+    expect(daysOf($this->label)['12'])->toBe('post');
+
+    okPost('2026-11-12 09:00', ['scheduled_at' => null, 'status' => 'failed', 'caption' => 'Sent now']);
+    $partly = okPost('2026-11-11 09:00', ['status' => 'published']);
+    $partly->targets()->update(['status' => 'published']);
+    $facebook = SocialAccount::factory()->for($this->owner)->create(['platform' => 'facebook']);
+    $partly->targets()->create(['social_account_id' => $facebook->id, 'status' => 'failed']);
+    $today = fn () => $this->actingAs($this->owner)->getJson('/api/v1/me/today')->json('data');
+    expect($today()['failed'])->toMatchArray(['count' => 2])->and($today()['failed']['post']['caption'])->toBe('Sent now')
+        ->and($today()['empty']['count'])->toBe(1);
+
+    $this->label->accounts()->sync([]);
+    expect($today()['empty']['count'])->toBe(0)->and(daysOf($this->label))->toBe([]);
+});
+
 it('names the next post a client has to answer on the shared plan', function () {
     SharePlan::linkFor($this->label);
     $next = fn () => $this->actingAs($this->owner)->getJson('/api/v1/shared-plans')->assertOk()->json('data.0.next_waiting');
@@ -147,6 +165,28 @@ describe('the push at 08:00', function () {
         Notification::assertSentToTimes($this->owner, MorningSummaryPush::class, 2);
     });
 
+    it('follows its own switch, not the one in the app', function () {
+        $this->owner->forceFill(['social_settings' => ['morning_summary' => false]])->save();
+        (new SendMorningSummaries)->handle();
+        Notification::assertSentToTimes($this->owner, MorningSummaryPush::class, 1);
+    });
+
+    it('uses the zone the app reported while the person set none', function () {
+        $this->owner->update(['timezone' => null]);
+        $this->actingAs($this->owner)->getJson('/api/v1/me/today?tz=Europe/London')->assertOk()->assertJsonPath('data.date', '2026-11-12');
+        (new SendMorningSummaries)->handle();
+        Notification::assertNothingSent(); // 01:20 in London
+        $this->travel(7)->hours();
+        (new SendMorningSummaries)->handle();
+        Notification::assertSentToTimes($this->owner, MorningSummaryPush::class, 1);
+        $this->getJson('/api/v1/me/today?tz=Mars/Base')->assertStatus(422);
+
+        // One they set themselves wins.
+        $this->owner->fresh()->update(['timezone' => 'Asia/Jakarta']);
+        $this->actingAs($this->owner->fresh())->getJson('/api/v1/me/today?tz=America/New_York')->assertOk();
+        expect($this->owner->fresh()->social_settings['device_timezone'])->toBe('Europe/London');
+    });
+
     it('stays quiet at another hour, with a switch off, or with nothing to say', function (Closure $set) {
         $set($this->owner);
         (new SendMorningSummaries)->handle();
@@ -154,7 +194,7 @@ describe('the push at 08:00', function () {
     })->with([
         'another hour' => [fn () => test()->travel(1)->hours()],
         'another timezone' => [fn (User $u) => $u->update(['timezone' => 'Europe/London'])],
-        'summary off' => [fn (User $u) => $u->forceFill(['social_settings' => ['morning_summary' => false]])->save()],
+        'a timezone nobody told us' => [fn (User $u) => $u->update(['timezone' => null])],
         'push off' => [fn (User $u) => $u->forceFill(['social_settings' => ['push_events' => ['morning' => false]]])->save()],
         'nothing to say' => [fn () => SocialPost::query()->delete()],
     ]);

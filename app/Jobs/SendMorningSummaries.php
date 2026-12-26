@@ -7,7 +7,6 @@ use App\Models\User;
 use App\Notifications\MorningSummaryPush;
 use App\Notifications\NotificationChannels;
 use App\Support\MorningSummary;
-use App\Support\WeeklyDigest;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -18,6 +17,7 @@ use Throwable;
 /**
  * Hourly: one push at 08:00 in the person's own timezone, only when a client,
  * a failed post or an empty day needs them (App\Support\MorningSummary).
+ * Its own switch (push_events.morning), apart from the one in the app.
  */
 class SendMorningSummaries implements ShouldQueue
 {
@@ -30,8 +30,13 @@ class SendMorningSummaries implements ShouldQueue
     public function handle(): void
     {
         User::query()->where('status', UserStatus::Active)->whereHas('deviceTokens')->eachById(function (User $user): void {
-            $now = CarbonImmutable::now(WeeklyDigest::timezone($user));
-            if ($now->hour !== self::HOUR || ! MorningSummary::enabled($user) || NotificationChannels::push($user, 'morning') === []) {
+            // A zone nobody ever told us would mean a push in the middle of the night.
+            $zone = MorningSummary::knownTimezone($user);
+            if ($zone === null) {
+                return;
+            }
+            $now = CarbonImmutable::now($zone);
+            if ($now->hour !== self::HOUR || NotificationChannels::push($user, 'morning') === []) {
                 return;
             }
             try {

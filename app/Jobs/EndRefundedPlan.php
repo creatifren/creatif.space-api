@@ -7,6 +7,7 @@ use App\Notifications\BillingNeedsReview;
 use App\Services\CreemService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Http\Client\RequestException;
 use Throwable;
 
 /**
@@ -27,7 +28,24 @@ class EndRefundedPlan implements ShouldQueue
 
     public function handle(CreemService $creem): void
     {
-        $creem->cancelNow($this->subscription);
+        try {
+            $creem->cancelNow($this->subscription);
+        } catch (RequestException $e) {
+            // Creem answers 4xx for one that is over already (staff cancelled it there): done.
+            if (! $e->response->clientError() || ! $this->over($creem)) {
+                throw $e;
+            }
+        }
+    }
+
+    /** Creem's own word that nothing is charged again; "scheduled_cancel" still runs, so it does not count. */
+    private function over(CreemService $creem): bool
+    {
+        $id = (string) $this->subscription->creem_subscription_id;
+        $remote = $creem->subscription($id);
+
+        return ($remote['id'] ?? null) === $id
+            && in_array(strtolower((string) ($remote['status'] ?? '')), ['canceled', 'cancelled', 'expired'], true);
     }
 
     public function failed(?Throwable $e): void

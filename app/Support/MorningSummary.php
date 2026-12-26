@@ -3,7 +3,7 @@
 namespace App\Support;
 
 use App\Casts\UtcDateTime;
-use App\Enums\SocialPostStatus;
+use App\Enums\SocialPostTargetStatus;
 use App\Jobs\SendSharePlanMails;
 use App\Models\ClientLabel;
 use App\Models\SocialApprovalLink;
@@ -30,31 +30,59 @@ final class MorningSummary
     }
 
     /**
+     * The person's own days: the zone they set, else the one their app last
+     * reported (GET /me/today?tz=), else what the rest of the app assumes.
+     */
+    public static function timezone(User $user): string
+    {
+        return self::knownTimezone($user) ?? WeeklyDigest::timezone($user);
+    }
+
+    /** null = never set and never seen: 08:00 there is anyone's guess. */
+    public static function knownTimezone(User $user): ?string
+    {
+        // Raw read: a user built in memory (not reloaded) may not carry the column.
+        $zone = ($user->getAttributes()['timezone'] ?? null) ?: (($user->social_settings ?? [])['device_timezone'] ?? null);
+
+        return is_string($zone) && $zone !== '' ? $zone : null;
+    }
+
+    /** The zone of the phone or browser, kept only while the person set none themselves. */
+    public static function seenTimezone(User $user, ?string $zone): void
+    {
+        if ($zone === null || ($user->getAttributes()['timezone'] ?? null) || (($user->social_settings ?? [])['device_timezone'] ?? null) === $zone) {
+            return;
+        }
+        $user->forceFill(['social_settings' => [...($user->social_settings ?? []), 'device_timezone' => $zone]])->save();
+    }
+
+    /**
      * @return array{date: string, total: int, waiting: array{count: int, items: list<array<string, mixed>>}, failed: array{count: int, post: array<string, mixed>|null}, empty: array{count: int, days: list<array{label_id: string, client: string, date: string}>}}
      */
     public static function for(User $owner): array
     {
         $waiting = self::waiting($owner);
-        $failed = SocialPost::query()->real()
-            ->where('user_id', $owner->id)
-            ->where('status', SocialPostStatus::Failed)
-            ->where('scheduled_at', '>', UtcDateTime::bind(now()->subDays(self::FAILED_DAYS)))
+        $since = now()->subDays(self::FAILED_DAYS);
+        // Partly failed too, and posts sent with Publish now (no slot: when they were made).
+        $failed = PostDelivery::filter(SocialPost::query()->real()->where('user_id', $owner->id), PostDelivery::FAILED)
+            ->where(fn ($q) => $q->where('scheduled_at', '>', UtcDateTime::bind($since))
+                ->orWhere(fn ($n) => $n->whereNull('scheduled_at')->where('created_at', '>', $since)))
             ->with('targets.account:id,platform,username')
-            ->orderByDesc('scheduled_at')
-            ->get(['id', 'ulid', 'caption', 'scheduled_at']);
+            ->get(['id', 'ulid', 'caption', 'scheduled_at', 'created_at'])
+            ->sortByDesc(fn (SocialPost $p) => PlanScope::when($p)?->getTimestamp())->values();
         $last = $failed->first();
         $empty = self::emptyDays($owner);
         $count = array_sum(array_column($waiting, 'count'));
 
         return [
-            'date' => CarbonImmutable::now(WeeklyDigest::timezone($owner))->format('Y-m-d'),
+            'date' => CarbonImmutable::now(self::timezone($owner))->format('Y-m-d'),
             // How many of the three need something, as the app and the phone say it.
             'total' => (int) ($count > 0) + (int) ($last !== null) + (int) ($empty !== []),
             'waiting' => ['count' => $count, 'items' => $waiting],
             'failed' => ['count' => $failed->count(), 'post' => $last === null ? null : [
                 'id' => $last->ulid,
                 'caption' => self::line($last->caption),
-                'platform' => $last->targets->first()?->account?->platform,
+                'platform' => ($last->targets->firstWhere('status', SocialPostTargetStatus::Failed) ?? $last->targets->first())?->account?->platform,
             ]],
             'empty' => ['count' => count($empty), 'days' => $empty],
         ];
