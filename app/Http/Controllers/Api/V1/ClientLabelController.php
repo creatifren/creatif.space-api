@@ -6,8 +6,12 @@ use App\Enums\SocialPostApproval;
 use App\Http\Controllers\Controller;
 use App\Models\ClientLabel;
 use App\Models\SocialAccount;
+use App\Support\CaptionStyle;
 use App\Support\ClientBadges;
 use App\Support\PlanQuota;
+use App\Support\PostingDays;
+use App\Support\ReplyStyle;
+use App\Support\SharePlan;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -32,7 +36,9 @@ class ClientLabelController extends Controller
             ->limit(self::MAX)
             ->get();
 
-        return response()->json(['data' => $labels->map(fn (ClientLabel $l) => $this->labelArray($request, $l))->all()]);
+        $days = PostingDays::for($request->user(), $labels->reject(fn (ClientLabel $l) => (bool) $l->is_demo));
+
+        return response()->json(['data' => $labels->map(fn (ClientLabel $l) => [...$this->labelArray($request, $l), 'days' => $days[$l->id] ?? []])->all()]);
     }
 
     public function show(Request $request, ClientLabel $clientLabel): JsonResponse
@@ -66,11 +72,12 @@ class ClientLabelController extends Controller
             $label->accounts()->sync($this->ownAccountIds($request, $validated['account_ids'] ?? []));
         }
         // v1.32: every label has its Share plan address from the start.
-        \App\Support\SharePlan::ensureSlug($label);
+        SharePlan::ensureSlug($label);
         // An account shared on its own before it had a client: its link gets this approver.
-        \App\Support\SharePlan::syncLabel($label);
+        SharePlan::syncLabel($label);
 
         ClientBadges::flush();
+
         return response()->json(['data' => $this->labelArray($request, $label->load('accounts:id,ulid,platform,username'))], 201);
     }
 
@@ -91,14 +98,17 @@ class ClientLabelController extends Controller
             }
         }
         if (array_key_exists('reply_style', $validated)) {
-            $fields['reply_style'] = \App\Support\ReplyStyle::clean($validated['reply_style']);
+            $fields['reply_style'] = ReplyStyle::clean($validated['reply_style']);
+        }
+        if (array_key_exists('posting_days', $validated)) {
+            $fields['posting_days'] = PostingDays::clean($validated['posting_days']);
         }
         $approverBefore = $clientLabel->approver_email;
         $clientLabel->update($fields);
         $approverChanged = $clientLabel->wasChanged('approver_email');
         $accountsBefore = $clientLabel->accounts()->pluck('social_accounts.id')->all();
         if (array_key_exists('caption_style', $validated)) {
-            \App\Support\CaptionStyle::setForClient($clientLabel, \App\Support\CaptionStyle::clean($validated['caption_style']));
+            CaptionStyle::setForClient($clientLabel, CaptionStyle::clean($validated['caption_style']));
         }
 
         ClientBadges::flush();
@@ -108,9 +118,9 @@ class ClientLabelController extends Controller
         // v1.32: the Share plan link follows its label's approver, and so do
         // the links of the accounts on it (and of those just taken off).
         if ($approverChanged || array_key_exists('account_ids', $validated)) {
-            \App\Support\SharePlan::syncLabel($clientLabel, $accountsBefore, $approverBefore);
+            SharePlan::syncLabel($clientLabel, $accountsBefore, $approverBefore);
         } else {
-            \App\Support\SharePlan::sync($clientLabel, approver: false);
+            SharePlan::sync($clientLabel, approver: false);
         }
 
         return response()->json(['data' => $this->labelArray($request, $clientLabel->load('accounts:id,ulid,platform,username'))]);
@@ -124,7 +134,7 @@ class ClientLabelController extends Controller
     public function destroy(ClientLabel $clientLabel): JsonResponse
     {
         Gate::allowIf(fn ($user) => $clientLabel->user_id === $user->id);
-        \App\Support\SharePlan::removeLabel($clientLabel);
+        SharePlan::removeLabel($clientLabel);
         ClientBadges::flush();
 
         return response()->json(null, 204);
@@ -148,7 +158,7 @@ class ClientLabelController extends Controller
         ClientBadges::flush();
         $approversBefore = $socialAccount->clientLabels()->pluck('approver_email')->all();
         $socialAccount->clientLabels()->sync($ids);
-        \App\Support\SharePlan::syncAccount($socialAccount, $approversBefore);
+        SharePlan::syncAccount($socialAccount, $approversBefore);
 
         return response()->json(['data' => [
             'account_id' => $socialAccount->ulid,
@@ -171,12 +181,15 @@ class ClientLabelController extends Controller
             'approver_email' => ['sometimes', 'nullable', 'email:rfc', 'max:254'],
             'approver_name' => ['sometimes', 'nullable', 'string', 'max:120'],
             'report_email' => ['sometimes', 'boolean'],
+            // The weekdays this client posts, ISO 1 (Mon) to 7 (Sun); null or [] = not set.
+            'posting_days' => ['sometimes', 'nullable', 'array', 'max:7'],
+            'posting_days.*' => ['integer', 'between:1,7', 'distinct'],
             'account_ids' => ['sometimes', 'nullable', 'array', 'max:500'],
             'account_ids.*' => ['string', 'max:26'],
             // v10.6: "Own style for this client" (null = the workspace default).
-            ...\App\Support\ReplyStyle::rules('reply_style'),
+            ...ReplyStyle::rules('reply_style'),
             // v10.9.2: own Caption style (null = the workspace default).
-            ...\App\Support\CaptionStyle::rules('caption_style'),
+            ...CaptionStyle::rules('caption_style'),
         ];
     }
 
@@ -216,9 +229,10 @@ class ClientLabelController extends Controller
             'report_email' => $label->report_email,
             // v1.32 Share plan: creatif.space/{handle}/{slug} and its one switch.
             'slug' => $label->slug,
-            'share_ask' => \App\Support\SharePlan::labelAsks($label),
+            'posting_days' => $label->posting_days ?? [],
+            'share_ask' => SharePlan::labelAsks($label),
             'reply_style' => $label->reply_style,
-            'caption_style' => \App\Support\CaptionStyle::ofClient($label),
+            'caption_style' => CaptionStyle::ofClient($label),
             'sample' => (bool) $label->is_demo,
             'accounts' => $label->accounts->map(fn (SocialAccount $a) => [
                 'id' => $a->ulid,

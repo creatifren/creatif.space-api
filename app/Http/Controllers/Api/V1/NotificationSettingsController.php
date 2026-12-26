@@ -6,6 +6,7 @@ use App\Enums\NotificationType;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Notifications\NotificationChannels;
+use App\Support\MorningSummary;
 use App\Support\WeeklyDigest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -21,7 +22,8 @@ use Illuminate\Http\Request;
  *   (publish_failed is the same switch, older name). Default on.
  *   Billing emails are always on and not listed.
  * - push: the master switch for push on the person's phones (default on).
- * - push_events: approved, changes, post_problem, channel, credits —
+ * - morning_summary: the summary the app opens once a day (default on).
+ * - push_events: approved, changes, post_problem, channel, credits, morning —
  *   each default on (users.social_settings.push_events).
  * - timezone: kept for scheduling (IANA; null resets it).
  *
@@ -39,6 +41,7 @@ class NotificationSettingsController extends Controller
         $rules = [
             'problems_email' => ['sometimes', 'boolean'],
             'publish_failed' => ['sometimes', 'boolean'],
+            'morning_summary' => ['sometimes', 'boolean'],
             'push' => ['sometimes', 'boolean'],
             'push_events' => ['sometimes', 'array'],
             'timezone' => ['sometimes', 'nullable', 'string', 'timezone:all'],
@@ -50,7 +53,7 @@ class NotificationSettingsController extends Controller
 
         if ($validated === []) {
             return response()->json([
-                'message' => 'Send at least one of: problems_email, push, push_events, timezone.',
+                'message' => 'Send at least one of: problems_email, morning_summary, push, push_events, timezone.',
                 'errors' => ['settings' => ['Send at least one setting.']],
             ], 422);
         }
@@ -69,6 +72,9 @@ class NotificationSettingsController extends Controller
         }
         if (array_key_exists('push', $validated)) {
             $user->forceFill(['push_enabled' => (bool) $validated['push']]);
+        }
+        if (array_key_exists('morning_summary', $validated)) {
+            $user->forceFill(['social_settings' => [...($user->social_settings ?? []), 'morning_summary' => (bool) $validated['morning_summary']]]);
         }
         if (isset($validated['push_events'])) {
             $events = array_intersect_key((array) $validated['push_events'], array_flip(NotificationChannels::PUSH_EVENTS));
@@ -90,6 +96,7 @@ class NotificationSettingsController extends Controller
             'problems_email' => $problems,
             // Older name of the same switch (MCP clients before v10.8).
             'publish_failed' => $problems,
+            'morning_summary' => MorningSummary::enabled($user),
             'push' => $user->pushEnabled(),
             'push_events' => $user->pushEvents(),
             'timezone' => WeeklyDigest::timezone($user),

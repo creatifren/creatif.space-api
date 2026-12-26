@@ -25,8 +25,8 @@ class NotificationChannels
     /** Emails that cannot be switched off: money. */
     public const ALWAYS_EMAIL = [NotificationType::BillingFailed, NotificationType::BillingReminder];
 
-    /** The five push switches (Settings › Notifications › Push on this phone). */
-    public const PUSH_EVENTS = ['approved', 'changes', 'post_problem', 'channel', 'credits'];
+    /** The push switches (Settings › Notifications › Push on this phone). */
+    public const PUSH_EVENTS = ['approved', 'changes', 'post_problem', 'channel', 'credits', 'morning'];
 
     /**
      * @return list<string>

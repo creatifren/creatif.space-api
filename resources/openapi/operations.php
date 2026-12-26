@@ -251,6 +251,7 @@ return [
     'api.v1.social-posts.review' => 'Show or hide a draft on Content Plans',
     'api.v1.me.attention' => 'What needs your attention',
     'api.v1.me.activity' => 'Recent workspace activity',
+    'api.v1.me.today' => 'What needs you today: posts waiting for a client, failed posts, empty posting days',
     'api.v1.me.notifications' => 'List notifications',
     'api.v1.me.notifications.read' => 'Mark notifications read',
     'api.v1.me.notification-preferences' => 'Notification preferences',

@@ -3,6 +3,7 @@
 use App\Enums\NotificationType;
 use App\Models\SocialApprovalLink;
 use App\Models\SocialPost;
+use App\Models\Space;
 use App\Models\User;
 use App\Notifications\SocialPostDecided;
 use App\Notifications\SocialPostFailed;
@@ -20,8 +21,9 @@ function nsDefaults(array $over = []): array
     return array_replace_recursive([
         'problems_email' => true,
         'publish_failed' => true,
+        'morning_summary' => true,
         'push' => true,
-        'push_events' => ['approved' => true, 'changes' => true, 'post_problem' => true, 'channel' => true, 'credits' => true],
+        'push_events' => ['approved' => true, 'changes' => true, 'post_problem' => true, 'channel' => true, 'credits' => true, 'morning' => true],
         'timezone' => config('app.timezone'),
     ], $over);
 }
@@ -122,7 +124,7 @@ describe('v10.8: who gets an email', function () {
 
     it('a Space opened: bell only', function () {
         $user = User::factory()->create();
-        $space = \App\Models\Space::factory()->for($user)->create();
+        $space = Space::factory()->for($user)->create();
 
         expect((new SpaceOpened($space))->via($user))->toBe(['database']);
     });

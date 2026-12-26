@@ -13,6 +13,7 @@ use App\Models\Subscription;
 use App\Models\User;
 use App\Notifications\BillingNeedsReview;
 use App\Support\Wallet;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
@@ -102,7 +103,7 @@ it('settles paid before checkout and never pays one transaction twice', function
 
 it('creates a separate invoice for a renewal', function () {
     // Fixed dates below (Dec 2026 plan / Nov–Dec period): pin the clock so they stay in the future.
-    $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-29 12:00:00', 'UTC'));
+    $this->travelTo(CarbonImmutable::parse('2026-11-29 12:00:00', 'UTC'));
     $sub = Subscription::factory()->create(['status' => 'expired', 'current_period_end' => null]);
     Invoice::factory()->for($sub)->create();
     sendCreem(creemPaid($sub))->assertOk();
@@ -187,6 +188,7 @@ it('refunds a subscription invoice and reverses its held commission', function (
         'referral_id' => Referral::factory()->create(['referred_user_id' => $sub->user_id])->id,
         'invoice_id' => $invoice->id, 'amount' => 100, 'tier_percent' => '20.00', 'installment_no' => 1, 'hold_until' => now()->addMonth(),
     ]);
+    Http::fake(['*/v1/subscriptions/sub_test/cancel' => Http::response(['id' => 'sub_test', 'status' => 'canceled'])]);
     sendCreem(creemRefund(['id' => 'tran_r', 'amount' => 999, 'refunded_amount' => 999]))->assertOk();
     expect($invoice->fresh()->status)->toBe(InvoiceStatus::Refunded)
         ->and($commission->fresh()->status)->toBe(CommissionStatus::Reversed);
