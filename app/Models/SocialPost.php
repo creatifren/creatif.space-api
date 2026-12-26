@@ -34,6 +34,9 @@ use Illuminate\Support\Facades\DB;
  * @property string $caption
  * @property array{keyword: string, mode: string, message: string, paused_at?: string|null}|null $auto_dm v10.5 Auto DM on comment
  * @property string $type
+ * @property array{label: int, email: string, name: string, at: string}|null $first_yes the first of two yeses (App\Support\TwoYes)
+ * @property array{link: int, at: string, by: string, version: string}|null $told what the client was emailed (App\Support\SilentYes)
+ * @property array{state: string, label?: int, note?: string|null, by?: string|null, at?: string|null}|null $idea asked before design (App\Support\Ideas)
  * @property list<string>|null $labels
  * @property array<int, array{url: string}>|null $media
  * @property CarbonImmutable|null $scheduled_at
