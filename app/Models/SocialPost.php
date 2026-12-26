@@ -108,6 +108,8 @@ class SocialPost extends Model implements WorkspaceOwned
             'auto_dm' => 'array',
             // Two approvers: {email, name, at} of the one who said yes already (App\Support\TwoYes).
             'first_yes' => 'array',
+            // A draft's idea, asked about before it is designed (App\Support\Ideas).
+            'idea' => 'array',
         ];
     }
 

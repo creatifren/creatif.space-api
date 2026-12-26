@@ -8,6 +8,7 @@ use App\Jobs\PostFirstComment;
 use App\Models\SocialPost;
 use App\Models\SocialPostTarget;
 use App\Support\ClientBadges;
+use App\Support\Ideas;
 use App\Support\Media\MediaLinks;
 use App\Support\Media\PostMediaVariants;
 use App\Support\PostDelivery;
@@ -60,6 +61,8 @@ class SocialPostResource extends JsonResource
             'approval_by' => $this->approval_by,
             'approval_at' => $this->approval_at,
             // Two approvers: who said yes already; it waits for the other one.
+            // What the client said about this draft's idea.
+            'idea' => Ideas::shown($this->resource),
             'first_yes' => TwoYes::shown($this->resource, null),
             // A draft the owner shows the client on a Content Plan.
             'for_review' => ($this->resource->getAttributes()['review_requested_at'] ?? null) !== null,

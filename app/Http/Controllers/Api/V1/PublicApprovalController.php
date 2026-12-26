@@ -23,6 +23,7 @@ use App\Support\ApproverGate;
 use App\Support\ApproverSignIn;
 use App\Support\CommentPoints;
 use App\Support\Credits;
+use App\Support\Ideas;
 use App\Support\Media\MediaLinks;
 use App\Support\PlanQuota;
 use App\Support\PlanScope;
@@ -123,6 +124,10 @@ class PublicApprovalController extends Controller
             'approver' => ApproverGate::viewer($request, $link),
             // "No answer means yes": offered by the owner, agreed by the approver.
             'silent_yes' => SilentYes::toArray($link),
+            // Ideas to say yes or no to before they are designed; signed in only (a draft is not public).
+            'ideas' => ($label = Ideas::label($link)) !== null && ($viewer = ApproverGate::sessionUser($request)) !== null
+                && (ApproverGate::matches($viewer, $link) || Workspace::memberIds($link->user)->contains($viewer->id))
+                ? Ideas::on($label)->map(Ideas::forClient(...))->all() : [],
             // Content Plan: the scope (null on a fixed-list link), the
             // channels to filter by, the filters applied, and per-state counts.
             'kind' => $link->isScoped() ? 'plan' : 'list',
@@ -617,6 +622,29 @@ class PublicApprovalController extends Controller
         ]);
 
         return response()->json(['data' => $comment->toPublicArray()], 201);
+    }
+
+    /** Yes or no to one idea; "asked" takes the answer back. */
+    public function idea(Request $request, string $token, string $post): JsonResponse
+    {
+        $link = $this->resolve($token);
+        if ($link instanceof JsonResponse) {
+            return $link;
+        }
+        $approver = ApproverGate::authorize($request, $link);
+        $validated = $request->validate([
+            'answer' => ['required', 'in:'.implode(',', [Ideas::YES, Ideas::NO, Ideas::ASKED])],
+            'note' => ['sometimes', 'nullable', 'string', 'max:500'],
+        ]);
+        $label = Ideas::label($link);
+        $draft = $label === null ? null : Ideas::on($label)->firstWhere('ulid', $post);
+        abort_if($draft === null, 404);
+        // The same answer again (a retry) changes nothing and tells nobody.
+        if ($draft->idea['state'] !== $validated['answer'] || trim((string) ($validated['note'] ?? '')) !== (string) ($draft->idea['note'] ?? '')) {
+            Ideas::answer($draft, $link, $approver, $validated['answer'], $validated['note'] ?? null);
+        }
+
+        return response()->json(['data' => Ideas::forClient($draft)]);
     }
 
     /** "No answer means yes": the approver agrees, or stops it (SilentYes). */
