@@ -31,6 +31,7 @@ return [
     'api.v1.approval-links.decide' => 'Approve or request changes on a post (signed-in approver)',
     'api.v1.approval-links.retract' => 'Take a decision back',
     'api.v1.approval-links.approve-all' => 'Approve every post shown on the link',
+    'api.v1.approval-links.silent-yes' => 'The client agrees that no answer means yes, or stops it',
     'api.v1.approval-links.comment' => 'Comment on a post from the approval link',
     'api.v1.approval-links.email-link' => 'Email the approver a one-time sign-in link',
     'api.v1.approval-links.reminders-off' => 'Content Plan reminders: confirm page to turn them off (signed link)',
