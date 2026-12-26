@@ -26,6 +26,7 @@ use App\Jobs\SendClientReports;
 use App\Jobs\SendConnectNudges;
 use App\Jobs\SendContentPlanReminders;
 use App\Jobs\SendMonthlyInsightReports;
+use App\Jobs\SendMorningSummaries;
 use App\Jobs\SendSharePlanMails;
 use App\Jobs\SnapshotFollowerCounts;
 use App\Jobs\SyncInboxes;
@@ -226,6 +227,9 @@ Schedule::command('inbox:purge-disconnected')->dailyAt('03:30')->withoutOverlapp
  * logged as a warning (health.selfcheck_failed) naming the failed checks.
  */
 Schedule::command('health:selfcheck')->everyFiveMinutes()->withoutOverlapping($lock);
+
+// The morning summary on the phone: 08:00 in each person's own timezone, once a day.
+Schedule::job(new SendMorningSummaries)->hourlyAt(3)->withoutOverlapping($lock);
 
 // Scheduled jobs that have gone quiet: one mail, each job once a day (docs/monitoring.md).
 Schedule::command('ops:jobs-watch')->everyFifteenMinutes()->withoutOverlapping(14);

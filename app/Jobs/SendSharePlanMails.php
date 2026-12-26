@@ -96,7 +96,7 @@ class SendSharePlanMails implements ShouldQueue
             return;
         }
 
-        $waiting = $this->waiting($link);
+        $waiting = self::waiting($link);
         $since = $link->askingSince();
         $asked = ApprovalDeadline::askedAt($waiting);
         $hours = $link->answerHours();
@@ -252,7 +252,7 @@ class SendSharePlanMails implements ShouldQueue
      *
      * @return Collection<int, SocialPost>
      */
-    private function waiting(SocialApprovalLink $link): Collection
+    public static function waiting(SocialApprovalLink $link): Collection
     {
         /** @var Collection<int, SocialPost> $posts */
         $posts = PlanScope::posts($link)

@@ -11,6 +11,7 @@ use App\Models\SocialApprovalLink;
 use App\Models\User;
 use App\Support\ApproverGate;
 use App\Support\ApproverSignIn;
+use App\Support\MorningSummary;
 use App\Support\PublicFooter;
 use App\Support\SharePlan;
 use App\Support\Workspace;
@@ -44,7 +45,7 @@ class SharePlanController extends Controller
             ->limit(200)
             ->get();
 
-        return response()->json(['data' => $links->map(fn (SocialApprovalLink $l) => SharePlan::toArray($l))->values()->all()]);
+        return response()->json(['data' => $links->map(fn (SocialApprovalLink $l) => [...SharePlan::toArray($l), 'next_waiting' => MorningSummary::nextWaiting($l)])->values()->all()]);
     }
 
     public function showLabel(Request $request, ClientLabel $clientLabel): JsonResponse

@@ -41,7 +41,7 @@ final class CreemReplay
     public const SCENARIOS = [
         'cancel_scheduled' => 'A Pro plan set to cancel stays Pro until the period ends',
         'change_plan_on_cancel_scheduled' => 'Pro → Max on a plan set to cancel: a clear 409 subscription_not_active, never a 500',
-        'refund' => 'A full refund marks the invoice refunded, once',
+        'refund' => 'A full refund marks the invoice refunded, once, and ends its plan',
         'credits_topup' => 'A paid Credits top-up adds the Credits and one ledger row, however often it is replayed',
         'change_plan_active' => 'Pro → Max on an active plan: accepted, then the Max payment makes the account Max',
         'checkout_paid' => 'Checkout for Pro: active and paid at once, never trialing (no plan has a trial)',
@@ -152,10 +152,13 @@ final class CreemReplay
             'amount' => 999,
         ]);
 
+        // The refund ends the plan, and the app then cancels it at Creem.
+        $this->stubCreem(['/cancel' => [[200, ['status' => 'canceled']]]]);
         $this->check('refund accepted', ($s = $this->send($event)) === 200, "HTTP {$s}");
         $this->check('invoice refunded', $invoice->fresh()?->status === InvoiceStatus::Refunded, (string) $invoice->fresh()?->status->value);
         $this->check('replay accepted', ($s = $this->send($event)) === 200, "HTTP {$s}");
         $this->check('still refunded', $invoice->fresh()?->status === InvoiceStatus::Refunded);
+        $this->check('plan ended', ! $sub->fresh()?->isEntitled());
     }
 
     private function creditsTopup(): void

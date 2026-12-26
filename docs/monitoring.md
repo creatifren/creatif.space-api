@@ -42,6 +42,7 @@ By hand: `php artisan ops:jobs-watch` prints the quiet ones, `php artisan schedu
 | `PruneStaleUploads` | hourly | half-finished uploads pile up |
 | `PruneAccountExports` | hourly | account exports stay after their link expired |
 | `SendClientReports` | hourly, :02 | client report emails |
+| `SendMorningSummaries` | hourly, :03 | the 08:00 push with what needs the owner today |
 | `ops:accounts-alert` | hourly, :17 | the mail at 80 and 900 connected accounts |
 | `SendConnectNudges` | hourly, :25, only with `ONBOARDING_REMINDERS` | the two reminder emails for new accounts |
 | `db:backup` | hourly, :40, makes one a day (production) | the copy of the database outside the server |

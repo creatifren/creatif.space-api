@@ -6,6 +6,7 @@ use App\Enums\InvoiceStatus;
 use App\Enums\SubscriptionStatus;
 use App\Enums\WalletTransactionType;
 use App\Http\Controllers\Controller;
+use App\Jobs\EndRefundedPlan;
 use App\Models\CreditPurchase;
 use App\Models\Invoice;
 use App\Models\Plan;
@@ -334,6 +335,47 @@ class CreemWebhookController extends Controller
         ProductEvents::planChanged($subscription->user, $planBefore);
     }
 
+    /**
+     * A full refund ends the plan it paid for, at once (Rizal 26 Dec 2026),
+     * as Google Play and Apple already do. Not when another payment still
+     * covers this period: a card charged twice, an older month, or the
+     * payment before a plan change. Staff hear about that one.
+     *
+     * @param  array<string, mixed>  $event
+     */
+    private function endRefundedPlan(Invoice $invoice, array $event): void
+    {
+        $subscription = $invoice->subscription()->lockForUpdate()->first();
+        if ($subscription === null || ! $subscription->isEntitled() || $subscription->isGoogle() || $subscription->isApple()
+            || $subscription->plan_source === Subscription::SOURCE_STAFF_COMP) {
+            return;
+        }
+        $start = $subscription->current_period_start;
+        $covered = $subscription->invoices()
+            ->whereKeyNot($invoice->id)
+            ->where('status', InvoiceStatus::Paid)
+            ->where('amount', '>', 0)
+            // A day of slack: the payment can be booked just before the period it opens.
+            ->when($start !== null, fn ($q) => $q->where('paid_at', '>=', $start->subDay()))
+            ->exists();
+        if ($covered) {
+            BillingNeedsReview::staff($event['eventType'], $event['id'],
+                "Invoice {$invoice->number} was refunded in full. Another payment covers this period, so the plan stays on.");
+
+            return;
+        }
+        $planBefore = ProductEvents::planOf($subscription->user);
+        $subscription->update([
+            'status' => SubscriptionStatus::Expired,
+            'cancelled_at' => $subscription->cancelled_at ?? now(),
+            'grace_ends_at' => null,
+        ]);
+        ProductEvents::planChanged($subscription->user, $planBefore);
+        if ($subscription->creem_subscription_id !== null) {
+            EndRefundedPlan::dispatch($subscription, (string) $event['id'])->afterCommit();
+        }
+    }
+
     private function localSubscription(array $object): Subscription
     {
         $remoteId = $object['id'] ?? null;
@@ -387,13 +429,7 @@ class CreemWebhookController extends Controller
             }
             $invoice->update(['status' => InvoiceStatus::Refunded]);
             CommissionEngine::reverseForInvoice($invoice);
-            // A refund does not end a plan here (a duplicate charge is refunded
-            // while the plan rightly runs on), so a person decides that.
-            $subscription = $invoice->subscription;
-            if ($subscription?->isEntitled() && $subscription->cancelled_at === null) {
-                BillingNeedsReview::staff($event['eventType'], $event['id'],
-                    "Invoice {$invoice->number} was refunded in full and its plan is still running. If the plan should end too, cancel it in Creem.");
-            }
+            $this->endRefundedPlan($invoice, $event);
 
             return;
         }

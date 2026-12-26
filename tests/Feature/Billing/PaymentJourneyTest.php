@@ -1,6 +1,7 @@
 <?php
 
 use App\Billing\CreemReplay;
+use App\Jobs\EndRefundedPlan;
 use App\Jobs\ExpireSubscriptions;
 use App\Models\Invoice;
 use App\Models\Subscription;
@@ -106,33 +107,66 @@ it('takes a customer from checkout to Pro, a renewal, Max, cancel and Free again
     expect(planScreen($this->owner)[0])->toBe('free');
 });
 
-it('refunds a payment once, whether the plan has ended or not', function () {
+it('ends the plan at once when its payment is refunded in full, and stops it at Creem', function () {
     buyPro($this->owner);
+
     expect(refundOf('tran_first', 999))->toBe(200)->and(refundOf('tran_first', 999))->toBe(200)
-        ->and(Invoice::query()->sole()->status->value)->toBe('refunded');
+        ->and(Invoice::query()->sole()->status->value)->toBe('refunded')
+        ->and(planScreen($this->owner))->toBe(['free', 3000, false]);
+    Http::assertSentCount(2); // the checkout, and one cancellation however often the refund is replayed
+    Http::assertSent(fn ($r) => str_ends_with($r->url(), '/cancel') && $r['mode'] === 'immediate');
+
+    // Creem confirms the cancellation: still Free, although the period runs on.
+    $sub = Subscription::query()->sole();
+    $event = $this->replay->event('subscription.scheduled_cancel', [
+        'subscription_id' => $sub->creem_subscription_id, 'subscription_ulid' => $sub->ulid, 'customer_id' => 'cust_journey',
+        'product' => (string) config('services.creem.products.pro_monthly'),
+        'period_start' => $sub->current_period_start->toIso8601String(), 'period_end' => $sub->current_period_end->toIso8601String(),
+    ]);
+    $event['eventType'] = 'subscription.canceled';
+    expect($this->replay->send($event))->toBe(200)->and(planScreen($this->owner)[0])->toBe('free');
+
+    // They can buy again.
+    $this->actingAs($this->owner)->postJson('/api/v1/me/subscription/checkout', ['plan' => 'pro', 'period' => 'monthly'])->assertCreated();
 });
 
-it('tells staff when a fully refunded payment leaves the plan running', function () {
-    $staff = User::factory()->create();
-    $staff->forceFill(['is_staff' => true])->save();
-    buyPro($this->owner);
-
-    refundOf('tran_first', 999);
-
-    // The refund rules decide the plan, not the webhook: a person ends it in Creem.
-    expect(planScreen($this->owner)[0])->toBe('pro');
-    Notification::assertSentToTimes($staff, BillingNeedsReview::class, 1);
-});
-
-it('says nothing to staff when the refunded plan is already set to end', function () {
-    $staff = User::factory()->create();
-    $staff->forceFill(['is_staff' => true])->save();
+it('ends a refunded plan that was already set to end', function () {
     buyPro($this->owner);
     $this->actingAs($this->owner)->postJson('/api/v1/me/subscription/cancel')->assertOk();
-
     refundOf('tran_first', 999);
+    expect(planScreen($this->owner)[0])->toBe('free');
+});
 
-    Notification::assertNotSentTo($staff, BillingNeedsReview::class);
+it('keeps the plan when the refunded payment was a duplicate or an older month, and tells staff', function (string $secondFrom, string $refunded) {
+    $staff = User::factory()->create();
+    $staff->forceFill(['is_staff' => true])->save();
+    buyPro($this->owner);
+    $this->travelTo($secondFrom);
+    pay($this->owner, 'pro_monthly', 'tran_second', 999, $secondFrom);
+
+    refundOf($refunded, 999);
+
+    expect(planScreen($this->owner)[0])->toBe('pro');
+    Notification::assertSentToTimes($staff, BillingNeedsReview::class, 1);
+    Http::assertNotSent(fn ($r) => str_ends_with($r->url(), '/cancel'));
+})->with([
+    'charged twice the same day' => ['2026-12-25 09:05:00', 'tran_second'],
+    'the month before' => ['2027-01-25 09:00:00', 'tran_first'],
+]);
+
+it('leaves the plan alone after a partial refund', function () {
+    buyPro($this->owner);
+    $event = $this->replay->event('refund.created', ['refund_id' => 'ref_part', 'transaction_id' => 'tran_first', 'amount' => 999]);
+    $event['object']['refund_amount'] = $event['object']['transaction']['refunded_amount'] = 300;
+    expect($this->replay->send($event))->toBe(200)->and(planScreen($this->owner)[0])->toBe('pro');
+});
+
+it('asks staff to check when Creem does not confirm the cancellation', function () {
+    $staff = User::factory()->create();
+    $staff->forceFill(['is_staff' => true])->save();
+    buyPro($this->owner);
+    (new EndRefundedPlan(Subscription::query()->sole(), 'evt_1'))->failed(null);
+    Notification::assertSentToTimes($staff, BillingNeedsReview::class, 1);
 });
 
 it('keeps the plan through a failed card, and ends it when the grace is over', function () {

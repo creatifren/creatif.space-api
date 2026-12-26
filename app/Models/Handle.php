@@ -85,7 +85,7 @@ class Handle extends Model
      */
     public const ROUTES = [
         // App (creatif.space src/app)
-        'approvals', 'brand', 'channels', 'compose', 'connect', 'engage', 'icons', 'insight', 'media', 'more', 'oauth',
+        'approvals', 'brand', 'channels', 'compose', 'connect', 'engage', 'example', 'icons', 'insight', 'media', 'more', 'oauth',
         'preferences', 'reports', 'shared-plans', 'social', 'space', 'whats-new',
         // Site (creatifspace)
         'alternatives', 'contact-sales', 'delete-account', 'docs', 'learn', 'mcp',
