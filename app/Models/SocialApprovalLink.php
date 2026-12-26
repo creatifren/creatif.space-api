@@ -2,8 +2,8 @@
 
 namespace App\Models;
 
-use App\Models\Concerns\HasSampleFlag;
 use App\Casts\UtcDateTime;
+use App\Models\Concerns\HasSampleFlag;
 use App\Models\Contracts\WorkspaceOwned;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
@@ -31,6 +31,9 @@ use Illuminate\Support\Str;
  * @property string|null $title
  * @property string|null $client_name
  * @property string|null $approver_email
+ * @property string|null $second_approver_email a label's second approver, kept by SharePlan::sync
+ * @property CarbonImmutable|null $silent_yes_at the client agreed that no answer means yes
+ * @property string|null $silent_yes_by who agreed
  * @property CarbonImmutable|null $approver_bound_at
  * @property CarbonImmutable|null $opened_at first opened by someone other than the owner
  * @property CarbonImmutable|null $scope_from
@@ -57,7 +60,7 @@ class SocialApprovalLink extends Model implements WorkspaceOwned
 {
     use HasSampleFlag;
 
-    protected $fillable = ['user_id', 'token', 'title', 'client_name', 'client_label_id', 'views', 'visibility', 'replaced_by_id', 'approver_email', 'approver_bound_at', 'opened_at', 'scope_from', 'scope_to', 'scope_timezone', 'scope_starts_at', 'scope_ends_at', 'scope_account_ids', 'kind', 'slug', 'answer_hours', 'reminders_enabled', 'reminded_at', 'calendar_version', 'calendar_disabled_at', 'expires_at', 'extended_at', 'last_reminded_at', 'revoked_at'];
+    protected $fillable = ['user_id', 'token', 'title', 'client_name', 'client_label_id', 'views', 'visibility', 'replaced_by_id', 'approver_email', 'second_approver_email', 'approver_bound_at', 'opened_at', 'scope_from', 'scope_to', 'scope_timezone', 'scope_starts_at', 'scope_ends_at', 'scope_account_ids', 'kind', 'slug', 'answer_hours', 'reminders_enabled', 'reminded_at', 'calendar_version', 'calendar_disabled_at', 'expires_at', 'extended_at', 'last_reminded_at', 'revoked_at'];
 
     /**
      * Since when somebody could answer on this Share plan: its start, or the
@@ -108,6 +111,7 @@ class SocialApprovalLink extends Model implements WorkspaceOwned
             'last_reminded_at' => 'datetime',
             'revoked_at' => 'datetime',
             'approver_bound_at' => 'datetime',
+            'silent_yes_at' => 'datetime',
             'opened_at' => 'datetime',
             'scope_from' => 'date',
             'scope_to' => 'date',
@@ -181,6 +185,29 @@ class SocialApprovalLink extends Model implements WorkspaceOwned
     public function decisions(): HasMany
     {
         return $this->hasMany(SocialApprovalDecision::class);
+    }
+
+    /** Missing on a model just made in memory: no second approver. */
+    protected function getSecondApproverEmailAttribute(?string $value): ?string
+    {
+        return $value;
+    }
+
+    /** Is this address one of the people who approve on this link? */
+    public function isApprover(string $email): bool
+    {
+        return in_array(mb_strtolower(trim($email)), array_filter([$this->approver_email, $this->second_approver_email]), true);
+    }
+
+    /**
+     * Links this address approves on, as the first or the second approver.
+     *
+     * @param  Builder<self>  $query
+     */
+    public function scopeForApprover(Builder $query, string $email): void
+    {
+        $email = mb_strtolower(trim($email));
+        $query->where(fn ($q) => $q->where('approver_email', $email)->orWhere('second_approver_email', $email));
     }
 
     /** Stored lower-cased and trimmed, so lookups and comparisons agree. */

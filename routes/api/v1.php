@@ -29,6 +29,7 @@ use App\Http\Controllers\Api\V1\GooglePlayCreditsController;
 use App\Http\Controllers\Api\V1\GooglePlayWebhookController;
 use App\Http\Controllers\Api\V1\HandleController;
 use App\Http\Controllers\Api\V1\HealthController;
+use App\Http\Controllers\Api\V1\IdeasController;
 use App\Http\Controllers\Api\V1\InboxCommentController;
 use App\Http\Controllers\Api\V1\InboxController;
 use App\Http\Controllers\Api\V1\InboxFeedbackController;
@@ -286,6 +287,14 @@ Route::middleware(AcceptBeaconJson::class)->group(function () {
     Route::post('/a/{token}/posts/{post}/retract', [PublicApprovalController::class, 'retract'])
         ->middleware('throttle:30,1')
         ->name('api.v1.approval-links.retract');
+    // "No answer means yes": the approver agrees, or stops it.
+    Route::post('/a/{token}/silent-yes', [PublicApprovalController::class, 'silentYes'])
+        ->middleware('throttle:30,1')
+        ->name('api.v1.approval-links.silent-yes');
+    // An idea, before it is designed: yes, no, or take it back.
+    Route::post('/a/{token}/ideas/{post}', [PublicApprovalController::class, 'idea'])
+        ->middleware('throttle:60,1')
+        ->name('api.v1.approval-links.idea');
     // Group approval (RF-043): every post the client was shown, in one request.
     Route::post('/a/{token}/approve-all', [PublicApprovalController::class, 'approveAll'])
         ->middleware('throttle:10,1')
@@ -638,6 +647,9 @@ Route::middleware(['auth:sanctum,mcp', EnforceTokenScope::class, EnsureNotPendin
     Route::get('/client-labels/{clientLabel}', [ClientLabelController::class, 'show'])
         ->middleware('throttle:120,1')
         ->name('api.v1.client-labels.show');
+    Route::post('/client-labels/{clientLabel}/ideas', [IdeasController::class, 'store'])
+        ->middleware('throttle:30,1')
+        ->name('api.v1.client-labels.ideas');
     Route::patch('/client-labels/{clientLabel}', [ClientLabelController::class, 'update'])
         ->middleware('throttle:60,1')
         ->name('api.v1.client-labels.update');
@@ -737,6 +749,9 @@ Route::middleware(['auth:sanctum,mcp', EnforceTokenScope::class, EnsureNotPendin
     Route::post('/files/{file}/complete', [FileController::class, 'complete'])
         ->middleware('throttle:60,1')
         ->name('api.v1.files.complete');
+    Route::post('/files/{file}/sizes', [FileController::class, 'sizes'])
+        ->middleware('throttle:20,1')
+        ->name('api.v1.files.sizes');
     /* Trash. Declared before /files/{file} so "trash" is never read as a
        ULID by the route matcher. */
     Route::get('/files/trash', [FileController::class, 'trash'])->name('api.v1.files.trash');

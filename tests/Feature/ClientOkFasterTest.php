@@ -199,3 +199,10 @@ describe('the push at 08:00', function () {
         'nothing to say' => [fn () => SocialPost::query()->delete()],
     ]);
 });
+
+it('says whether important days are wanted, on until switched off', function () {
+    $user = User::factory()->create();
+    $this->actingAs($user)->getJson('/api/v1/me/today')->assertOk()->assertJsonPath('data.important_days', true);
+    $this->patchJson('/api/v1/me/social-settings', ['important_days' => false])->assertOk()->assertJsonPath('data.important_days', false);
+    $this->getJson('/api/v1/me/today')->assertJsonPath('data.important_days', false);
+});

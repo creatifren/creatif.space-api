@@ -17,6 +17,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Client labels (prototype v7 · Preferences › Clients, Channels). The owner
@@ -56,6 +57,7 @@ class ClientLabelController extends Controller
         if ($user->clientLabels()->count() >= self::MAX) {
             return response()->json(['message' => 'You have '.self::MAX.' clients — remove one to add another.'], 422);
         }
+        self::requireTwoPeople($validated['approver_email'] ?? null, $validated['second_approver_email'] ?? null);
         // Free: one client (backlog #2, Rizal 20 Nov). Sample labels don't count.
         PlanQuota::requireClientLabelRoom($user);
 
@@ -65,6 +67,9 @@ class ClientLabelController extends Controller
             'color' => $validated['color'] ?? ClientLabel::COLORS[$user->clientLabels()->count() % count(ClientLabel::COLORS)],
             'approver_email' => isset($validated['approver_email']) ? mb_strtolower(trim($validated['approver_email'])) : null,
             'approver_name' => $validated['approver_name'] ?? null,
+            'second_approver_email' => isset($validated['second_approver_email']) ? mb_strtolower(trim($validated['second_approver_email'])) : null,
+            'second_approver_name' => $validated['second_approver_name'] ?? null,
+            'silent_yes' => $validated['silent_yes'] ?? false,
             'report_email' => $validated['report_email'] ?? true,
         ]);
 
@@ -87,12 +92,12 @@ class ClientLabelController extends Controller
         $validated = $request->validate($this->rules($request, $clientLabel));
 
         $fields = [];
-        foreach (['name', 'initials', 'color', 'approver_email', 'approver_name', 'report_email'] as $key) {
+        foreach (['name', 'initials', 'color', 'approver_email', 'approver_name', 'second_approver_email', 'second_approver_name', 'silent_yes', 'report_email'] as $key) {
             if (array_key_exists($key, $validated)) {
                 $fields[$key] = match ($key) {
                     'name' => trim((string) $validated[$key]),
                     'initials' => $validated[$key] === null ? ClientLabel::initialsOf($validated['name'] ?? $clientLabel->name) : mb_strtoupper($validated[$key]),
-                    'approver_email' => $validated[$key] === null ? null : mb_strtolower(trim($validated[$key])),
+                    'approver_email', 'second_approver_email' => $validated[$key] === null ? null : mb_strtolower(trim($validated[$key])),
                     default => $validated[$key],
                 };
             }
@@ -103,6 +108,10 @@ class ClientLabelController extends Controller
         if (array_key_exists('posting_days', $validated)) {
             $fields['posting_days'] = PostingDays::clean($validated['posting_days']);
         }
+        // One approver is the first: a second alone would leave the plan open to whoever decides first.
+        $first = array_key_exists('approver_email', $fields) ? $fields['approver_email'] : $clientLabel->approver_email;
+        $second = array_key_exists('second_approver_email', $fields) ? $fields['second_approver_email'] : $clientLabel->second_approver_email;
+        self::requireTwoPeople($first, $second);
         $approverBefore = $clientLabel->approver_email;
         $clientLabel->update($fields);
         $approverChanged = $clientLabel->wasChanged('approver_email');
@@ -180,6 +189,15 @@ class ClientLabelController extends Controller
             'color' => ['sometimes', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'approver_email' => ['sometimes', 'nullable', 'email:rfc', 'max:254'],
             'approver_name' => ['sometimes', 'nullable', 'string', 'max:120'],
+            // Both have to say yes (TwoYes); must be somebody else than the first.
+            'second_approver_email' => ['sometimes', 'nullable', 'email:rfc', 'max:254', function (string $attribute, mixed $value, \Closure $fail) use ($request, $label): void {
+                $first = $request->has('approver_email') ? $request->input('approver_email') : $label?->approver_email;
+                if (is_string($value) && mb_strtolower(trim($value)) === mb_strtolower(trim((string) $first))) {
+                    $fail('The second approver is the same person. Use another email address.');
+                }
+            }],
+            'second_approver_name' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'silent_yes' => ['sometimes', 'boolean'],
             'report_email' => ['sometimes', 'boolean'],
             // The weekdays this client posts, ISO 1 (Mon) to 7 (Sun); null or [] = not set.
             'posting_days' => ['sometimes', 'nullable', 'array', 'max:7'],
@@ -191,6 +209,17 @@ class ClientLabelController extends Controller
             // v10.9.2: own Caption style (null = the workspace default).
             ...CaptionStyle::rules('caption_style'),
         ];
+    }
+
+    private static function requireTwoPeople(?string $first, ?string $second): void
+    {
+        [$first, $second] = [mb_strtolower(trim((string) $first)), mb_strtolower(trim((string) $second))];
+        if ($second !== '' && $first === '') {
+            throw ValidationException::withMessages(['approver_email' => 'Add the first approver too, or remove the second one.']);
+        }
+        if ($second !== '' && $first === $second) {
+            throw ValidationException::withMessages(['second_approver_email' => 'The second approver is the same person. Use another email address.']);
+        }
     }
 
     /**
@@ -226,6 +255,9 @@ class ClientLabelController extends Controller
             ...$label->toBadge(),
             'approver_email' => $label->approver_email,
             'approver_name' => $label->approver_name,
+            'second_approver_email' => $label->second_approver_email,
+            'second_approver_name' => $label->second_approver_name,
+            'silent_yes' => (bool) $label->silent_yes,
             'report_email' => $label->report_email,
             // v1.32 Share plan: creatif.space/{handle}/{slug} and its one switch.
             'slug' => $label->slug,

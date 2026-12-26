@@ -7,14 +7,15 @@ use App\Exceptions\ProviderConnectRefused;
 use App\Exceptions\ProviderRateLimited;
 use App\Models\File;
 use App\Models\SocialAccount;
+use App\Support\InstagramExtras;
 use App\Support\Media\FileSignature;
 use App\Support\Media\MediaLinks;
 use App\Support\Media\MediaVariants;
 use Carbon\CarbonImmutable;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
@@ -864,6 +865,13 @@ class OutstandService implements SocialProvider
 
             $placement = $config['placement'] ?? null;
             $placements[$platform] = $placement;
+
+            if ($platform === 'instagram') {
+                $extras = InstagramExtras::forOutstand($config, (array) ($payload['media'] ?? []), $placement === 'stories');
+                if ($extras !== []) {
+                    $networks['instagram'] = ($networks['instagram'] ?? []) + $extras;
+                }
+            }
 
             if ($placement === 'stories' && in_array($platform, ['instagram', 'facebook'], true)) {
                 $networks[$platform]['publishAsStory'] = true;

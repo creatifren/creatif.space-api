@@ -179,7 +179,7 @@ class SharePlanController extends Controller
                 'reason' => 'sign_in_required',
                 'methods' => ApproverGate::METHODS,
                 'editor' => $owner->name,
-                'approver_hint' => $link->approver_email === null ? null : ApproverGate::hint($link->approver_email),
+                'approver_hint' => ApproverGate::hintFor($link),
             ], 401);
         }
 
@@ -190,7 +190,7 @@ class SharePlanController extends Controller
                     ? 'This plan has no approver yet. Ask '.$owner->name.' to add you.'
                     : 'This plan was shared with a different email address. Sign in with that address to see it.',
                 'reason' => 'approver_mismatch',
-                'expected_hint' => $link->approver_email === null ? null : ApproverGate::hint($link->approver_email),
+                'expected_hint' => ApproverGate::hintFor($link),
                 'editor' => $owner->name,
             ], 403);
         }

@@ -27,6 +27,9 @@ use Illuminate\Support\Str;
  * @property string|null $slug v1.32 Share plan link creatif.space/{handle}/{slug}
  * @property bool $share_ask v1.32 Share plan switch "Ask for approval" (off = view only)
  * @property list<int>|null $posting_days ISO weekdays this client posts (App\Support\PostingDays)
+ * @property string|null $second_approver_email both have to say yes (App\Support\TwoYes)
+ * @property string|null $second_approver_name
+ * @property bool $silent_yes the owner offers "no answer means yes"; off until the client agrees too (App\Support\SilentYes)
  * @property bool $is_demo sample data (App\Support\SampleData)
  * @property array<string, mixed>|null $reply_style v10.6 own Reply style (null = the workspace default)
  */
@@ -34,14 +37,14 @@ class ClientLabel extends Model implements WorkspaceOwned
 {
     use HasSampleFlag;
 
-    protected $fillable = ['user_id', 'name', 'initials', 'color', 'approver_email', 'approver_name', 'report_email', 'reply_style', 'slug', 'share_ask', 'posting_days'];
+    protected $fillable = ['user_id', 'name', 'initials', 'color', 'approver_email', 'approver_name', 'report_email', 'reply_style', 'slug', 'share_ask', 'posting_days', 'second_approver_email', 'second_approver_name', 'silent_yes'];
 
     /** The colour presets the app offers; any #RRGGBB is accepted. */
     public const COLORS = ['#C4A27A', '#3E6A8A', '#2F4A3E', '#A34A3C', '#7A5AA8', '#C9822B'];
 
     protected function casts(): array
     {
-        return ['report_email' => 'boolean', 'reply_style' => 'array', 'share_ask' => 'boolean', 'posting_days' => 'array'];
+        return ['report_email' => 'boolean', 'reply_style' => 'array', 'share_ask' => 'boolean', 'posting_days' => 'array', 'silent_yes' => 'boolean'];
     }
 
     protected static function booted(): void
@@ -50,6 +53,12 @@ class ClientLabel extends Model implements WorkspaceOwned
             $label->ulid ??= (string) Str::ulid();
             $label->initials ??= self::initialsOf($label->name);
         });
+    }
+
+    /** Missing on a model just made in memory: no second approver. */
+    protected function getSecondApproverEmailAttribute(?string $value): ?string
+    {
+        return $value;
     }
 
     public static function initialsOf(string $name): string

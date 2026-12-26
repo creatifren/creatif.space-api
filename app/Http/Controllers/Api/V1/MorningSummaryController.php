@@ -18,6 +18,7 @@ class MorningSummaryController extends Controller
 
         return response()->json(['data' => [
             'enabled' => MorningSummary::enabled($request->user()),
+            'important_days' => (bool) (Workspace::owner($request->user())->social_settings['important_days'] ?? true),
             ...MorningSummary::for(Workspace::owner($request->user())),
         ]]);
     }

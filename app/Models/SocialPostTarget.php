@@ -29,7 +29,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property int|null $charged_credits Top-up Credits this destination paid; null on legacy rows (a CREDITS one = 300)
  * @property int|null $charged_monthly Monthly Credits this destination paid
  * @property CarbonImmutable|null $charged_at
- * @property \Carbon\CarbonImmutable|null $first_comment_at v10.2 first comment posted on this account
+ * @property CarbonImmutable|null $first_comment_at v10.2 first comment posted on this account
  * @property string|null $first_comment_error why it was not (not_supported = skipped)
  */
 class SocialPostTarget extends Model
@@ -66,6 +66,18 @@ class SocialPostTarget extends Model
         'charged_monthly',
         'charged_at',
     ];
+
+    protected static function booted(): void
+    {
+        // Two approvers: a yes was for these accounts and their own words (TwoYes).
+        $changed = static function (self $target): void {
+            if ($target->wasRecentlyCreated || $target->wasChanged(['configuration', 'social_account_id']) || ! $target->exists) {
+                SocialPost::query()->whereKey($target->social_post_id)->whereNotNull('first_yes')->update(['first_yes' => null]);
+            }
+        };
+        static::saved($changed);
+        static::deleted($changed);
+    }
 
     /**
      * Get the attributes that should be cast.

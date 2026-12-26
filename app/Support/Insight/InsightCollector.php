@@ -369,6 +369,8 @@ final class InsightCollector
                 'username' => $account->username,
                 'posted_at' => $p['posted_at']->setTimezone(config('app.timezone'))->toIso8601String(),
                 'caption' => InsightFormat::caption($p['caption']),
+                // As it was posted, to start a new version from.
+                'text' => $p['caption'],
                 'url' => $p['url'],
                 'thumb_url' => $p['media'][0] ?? null,
                 // The first item may be a video: up to four to find an image in.

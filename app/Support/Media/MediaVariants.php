@@ -281,7 +281,7 @@ final class MediaVariants
     }
 
     /** Apply an EXIF orientation (1–8), as a browser does for the original. */
-    private static function orient(GdImage $image, int $orientation): GdImage
+    public static function orient(GdImage $image, int $orientation): GdImage
     {
         $rotated = match ($orientation) {
             3, 4 => imagerotate($image, 180, 0),

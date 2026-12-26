@@ -113,3 +113,11 @@ it('does not name another workspace’s post that has the same relay id', functi
     $posts = $this->actingAs($owner)->getJson('/api/v1/insight/top-posts?month=2026-10&channel_ids='.$accounts['instagram']->ulid)->assertOk()->json('data');
     expect(collect($posts)->first(fn ($p) => str_starts_with($p['caption'], 'Giveaway!'))['post_id'])->toBeNull();
 });
+
+it('gives the whole text next to the short caption', function () {
+    ['owner' => $owner] = InsightFixture::workspace();
+    $posts = $this->actingAs($owner)->getJson('/api/v1/insight/top-posts?month=2026-10')->assertOk()->json('data');
+    foreach ($posts as $p) {
+        expect(\App\Support\Insight\InsightFormat::caption($p['text']))->toBe($p['caption']);
+    }
+});

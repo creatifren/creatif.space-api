@@ -21,9 +21,10 @@ use App\Models\SocialPost;
 use App\Models\SocialPostComment;
 use App\Models\User;
 use App\Support\ClientBadges;
+use App\Support\Credits;
 use App\Support\Insight\InsightCollector;
 use App\Support\Insight\PostMetrics;
-use App\Support\Credits;
+use App\Support\InstagramExtras;
 use App\Support\Media\MediaLinks;
 use App\Support\Media\PostMediaVariants;
 use App\Support\PlanQuota;
@@ -126,17 +127,17 @@ class SocialPostController extends Controller
         $posts = (clone $base)
                 // One definition with the badge and meta.counts (PostDelivery):
                 // "failed" also holds partly failed posts.
-                ->when($validated['status'] ?? null, fn ($q, $status) => PostDelivery::filter($q, $status))
-                ->when($validated['limit'] ?? null, fn ($q, $limit) => $q->limit((int) $limit))
+            ->when($validated['status'] ?? null, fn ($q, $status) => PostDelivery::filter($q, $status))
+            ->when($validated['limit'] ?? null, fn ($q, $limit) => $q->limit((int) $limit))
                 // OFFSET is only valid SQL after a LIMIT.
-                ->when(isset($validated['limit']) ? ($validated['offset'] ?? null) : null, fn ($q, $offset) => $q->offset((int) $offset))
+            ->when(isset($validated['limit']) ? ($validated['offset'] ?? null) : null, fn ($q, $offset) => $q->offset((int) $offset))
                 // Threads ride along: the Feed shows every post's conversation
                 // at once, so one request beats one per card.
-                ->with(['targets.account', 'comments.replies', 'user:id,name'])
-                ->latest()
+            ->with(['targets.account', 'comments.replies', 'user:id,name'])
+            ->latest()
                 // A stable order for paging: same-second posts by id.
-                ->orderByDesc('id')
-                ->get();
+            ->orderByDesc('id')
+            ->get();
         // The small copies of every post's media in one files query.
         PostMediaVariants::prime($request, $posts);
         MediaLinks::prime($posts);
@@ -256,6 +257,8 @@ class SocialPostController extends Controller
             'options.*.board_id' => ['sometimes', 'string', 'max:64'],
             'options.*.title' => ['sometimes', 'string', 'max:100'],
             'options.*.link' => ['sometimes', 'url:https,http', 'max:2000'],
+            // Instagram: people on the picture, co-authors, a place.
+            ...InstagramExtras::rules(),
             'media' => ['sometimes', 'array', 'max:10'],
             'media.*.url' => ['required', 'url:https'],
             // A video's cover, handed to the platforms that take one.
@@ -354,7 +357,7 @@ class SocialPostController extends Controller
 
         $captions = $validated['captions'] ?? [];
         $options = array_map(
-            fn ($o) => array_intersect_key((array) $o, array_flip(['board_id', 'title', 'link'])),
+            fn ($o) => InstagramExtras::store(array_intersect_key((array) $o, array_flip(self::OPTIONS)), $validated['media'] ?? null),
             $validated['options'] ?? [],
         );
 
@@ -367,7 +370,7 @@ class SocialPostController extends Controller
         // draft is only saved; it is checked when it is sent.
         if (! $draft) {
             $options = app(SocialPostRelay::class)->withPinterestBoards($accounts, $options);
-            PublishPreflight::check($accounts, $validated['caption'], $captions, $validated['media'] ?? null, $options);
+            PublishPreflight::check($accounts, $validated['caption'], $captions, $validated['media'] ?? null, $options, ($validated['type'] ?? null) === 'story');
         }
 
         $destinations = $accounts->map(fn ($a) => [$a->platform, $captions[$a->ulid] ?? $validated['caption']])->all();
@@ -499,6 +502,31 @@ class SocialPostController extends Controller
         SocialProviders $providers,
         SocialPostRelay $relay,
     ): SocialPostResource|JsonResponse {
+        if (! $request->has('options') || $socialPost->status !== SocialPostStatus::Draft) {
+            return $this->change($request, $socialPost, $providers, $relay);
+        }
+
+        // Options are written before the rest is checked: a refused edit takes
+        // them back. A draft has nothing at the relay, so this stays in the database.
+        DB::beginTransaction();
+        try {
+            $answer = $this->change($request, $socialPost, $providers, $relay);
+        } catch (Throwable $e) {
+            DB::rollBack();
+
+            throw $e;
+        }
+        $answer instanceof JsonResponse && $answer->getStatusCode() >= 400 ? DB::rollBack() : DB::commit();
+
+        return $answer;
+    }
+
+    private function change(
+        Request $request,
+        SocialPost $socialPost,
+        SocialProviders $providers,
+        SocialPostRelay $relay,
+    ): SocialPostResource|JsonResponse {
         Gate::allowIf(fn ($user) => $socialPost->user_id === $user->id);
 
         $validated = $request->validate([
@@ -532,6 +560,8 @@ class SocialPostController extends Controller
             'options.*.board_id' => ['sometimes', 'string', 'max:64'],
             'options.*.title' => ['sometimes', 'string', 'max:100'],
             'options.*.link' => ['sometimes', 'url:https,http', 'max:2000'],
+            // Instagram: people on the picture, co-authors, a place.
+            ...InstagramExtras::rules(),
         ]);
 
         if (array_key_exists('file_ids', $validated)) {
@@ -580,7 +610,7 @@ class SocialPostController extends Controller
         if (array_key_exists('options', $validated)) {
             if ($socialPost->status !== SocialPostStatus::Draft) {
                 return response()->json([
-                    'message' => 'Channel options (like the Pinterest board) can only change on a draft.',
+                    'message' => 'The Pinterest board, Instagram tags, co-authors and location can only change on a draft. Copy this post to a new draft to change them.',
                     'code' => 'not_editable',
                 ], 409);
             }
@@ -590,9 +620,18 @@ class SocialPostController extends Controller
                 throw ValidationException::withMessages(['options' => 'Options name channels that are not on this post.']);
             }
             foreach ($socialPost->targets as $target) {
-                $set = array_intersect_key((array) ($validated['options'][$target->account?->ulid] ?? []), array_flip(['board_id', 'title', 'link']));
+                $set = InstagramExtras::store(
+                    array_intersect_key((array) ($validated['options'][$target->account?->ulid] ?? []), array_flip(self::OPTIONS)),
+                    array_key_exists('media', $validated) ? $validated['media'] : $socialPost->media,
+                );
                 if ($set !== []) {
-                    $target->update(['configuration' => array_merge($target->configuration ?? [], $set)]);
+                    // An Instagram option sent empty takes it off the post.
+                    $merged = array_filter(
+                        array_merge($target->configuration ?? [], $set),
+                        fn ($v, $k) => ! in_array($k, InstagramExtras::KEYS, true) || ($v !== null && $v !== []),
+                        ARRAY_FILTER_USE_BOTH,
+                    );
+                    $target->update(['configuration' => $merged === [] ? null : $merged]);
                 }
             }
             unset($validated['options']);
@@ -648,8 +687,8 @@ class SocialPostController extends Controller
         if (array_key_exists('first_comment', $validated)) {
             $socialPost->first_comment = trim((string) $validated['first_comment']) ?: null;
             unset($validated['first_comment']);
-            if ($validated === [] || array_keys($validated) === ['labels']) {
-                $socialPost->save();
+            if (($validated === [] || array_keys($validated) === ['labels']) && ! self::savedWhileWaiting($socialPost, fn () => $socialPost->save())) {
+                return self::justApproved();
             }
         }
 
@@ -738,6 +777,9 @@ class SocialPostController extends Controller
                         'fail_reason' => null,
                         'failure_notified_at' => null,
                         'scheduled_at' => UtcDateTime::bind($scheduledAt),
+                        // Another time: every yes is asked again.
+                        'first_yes' => null,
+                        'told' => null,
                     ]);
                 if ($changed !== 1) {
                     return false;
@@ -765,8 +807,10 @@ class SocialPostController extends Controller
         }
 
         $from = $socialPost->scheduled_at;
-        $socialPost->update(['caption' => $caption, 'scheduled_at' => $scheduledAt]
-            + (array_key_exists('labels', $validated) ? ['labels' => $validated['labels']] : []));
+        if (! self::savedWhileWaiting($socialPost, fn () => $socialPost->update(['caption' => $caption, 'scheduled_at' => $scheduledAt]
+            + (array_key_exists('labels', $validated) ? ['labels' => $validated['labels']] : [])))) {
+            return self::justApproved();
+        }
 
         // Changes were asked for and the owner made them: the client is
         // asked again, on the same link, and the thread says why.
@@ -794,6 +838,30 @@ class SocialPostController extends Controller
     }
 
     /**
+     * Save an edit, unless the post was waiting when this request read it and
+     * was approved since: they said yes to the other words.
+     */
+    private static function savedWhileWaiting(SocialPost $post, \Closure $save): bool
+    {
+        $waiting = [SocialPostApproval::Awaiting, SocialPostApproval::Client, SocialPostApproval::Revision];
+
+        return DB::transaction(function () use ($post, $save, $waiting): bool {
+            if (in_array($post->approval, $waiting, true)
+                && ! in_array(SocialPost::query()->whereKey($post->id)->lockForUpdate()->first(['id', 'approval'])?->approval, $waiting, true)) {
+                return false;
+            }
+            $save();
+
+            return true;
+        });
+    }
+
+    private static function justApproved(): JsonResponse
+    {
+        return response()->json(['message' => 'This post was approved while you were editing, so your changes were not saved. Reload it to see the approved version.', 'code' => 'just_approved'], 409);
+    }
+
+    /**
      * A post the client sent back ("revision") was edited: it waits for the
      * client again (`client` — what the approval link decides on), with a
      * line in its thread both sides read and one on the owner's Activity.
@@ -817,6 +885,9 @@ class SocialPostController extends Controller
 
         Activity::log($user, ActivityAction::PostRevise, self::EDITED_AFTER_REVISION, 'social_post', $post->ulid);
     }
+
+    /** What `options.{account}` may hold: a Pin's board, title and link; Instagram's people and place. */
+    private const OPTIONS = ['board_id', 'title', 'link', ...InstagramExtras::KEYS];
 
     public const EDITED_AFTER_REVISION = 'Edited after changes requested';
 
@@ -944,6 +1015,7 @@ class SocialPostController extends Controller
                 ->mapWithKeys(fn ($t) => [$t->account->ulid => (string) $t->configuration['caption']])->all(),
             $socialPost->media,
             $socialPost->targets->mapWithKeys(fn ($t) => [$t->account->ulid => (array) ($t->configuration ?? [])])->all(),
+            $socialPost->type === 'story',
         );
         $past = Credits::sendPrice($user, $destinations);
 
@@ -1075,7 +1147,7 @@ class SocialPostController extends Controller
         }
 
         // What would stop the post is said now, not after the client's yes.
-        if ($asking !== null) {
+        if (($validated['approval'] ?? null) === SocialPostApproval::Client->value) {
             SocialPostRelay::ensureUsable($socialPost);
             $relay->preflight($socialPost);
         }
@@ -1125,19 +1197,21 @@ class SocialPostController extends Controller
     {
         Gate::allowIf(fn ($user) => $socialPost->user_id === $user->id);
 
-        // A draft, or a post held for approval that never reached the
-        // provider (sharing a draft on a link holds it as Scheduled): no
-        // Credits were taken, and deleting it takes it off its links.
-        $heldUnsent = $socialPost->status === SocialPostStatus::Scheduled
-            && $socialPost->held()
-            && $socialPost->provider_post_id === null;
-        if ($socialPost->status !== SocialPostStatus::Draft && ! $heldUnsent) {
-            return response()->json(['message' => 'Only a draft can be discarded.'], 422);
-        }
+        return SocialPostRelay::whileNotSending($socialPost, function () use ($socialPost): JsonResponse {
+            // A draft, or a post held for approval that never reached the
+            // provider (sharing a draft on a link holds it as Scheduled): no
+            // Credits were taken, and deleting it takes it off its links.
+            $heldUnsent = $socialPost->status === SocialPostStatus::Scheduled
+                && $socialPost->held()
+                && $socialPost->provider_post_id === null;
+            if ($socialPost->status !== SocialPostStatus::Draft && ! $heldUnsent) {
+                return response()->json(['message' => 'Only a draft can be discarded.'], 422);
+            }
 
-        $socialPost->delete();
+            $socialPost->delete();
 
-        return response()->json(null, 204);
+            return response()->json(null, 204);
+        });
     }
 
     /**
@@ -1152,43 +1226,46 @@ class SocialPostController extends Controller
     ): JsonResponse {
         Gate::allowIf(fn ($user) => $socialPost->user_id === $user->id);
 
-        // A failed post never went out and its publishes already came back
-        // with the failure: nothing to cancel, so it is simply removed.
-        if ($socialPost->status === SocialPostStatus::Failed) {
-            $socialPost->delete();
+        // Not in the middle of a send: it would go out anyway.
+        return SocialPostRelay::whileNotSending($socialPost, function () use ($socialPost, $providers): JsonResponse {
+            // A failed post never went out and its publishes already came back
+            // with the failure: nothing to cancel, so it is simply removed.
+            if ($socialPost->status === SocialPostStatus::Failed) {
+                $socialPost->delete();
+
+                return response()->json(null, 204);
+            }
+
+            if ($socialPost->status === SocialPostStatus::Published) {
+                return $this->unpublish($socialPost, $providers);
+            }
+
+            if ($socialPost->status !== SocialPostStatus::Scheduled) {
+                return response()->json([
+                    'message' => 'Only scheduled posts can be cancelled.',
+                ], 422);
+            }
+
+            $sent = $socialPost->provider_post_id !== null;
+            if ($sent) {
+                $providers->for($socialPost)->deletePost($socialPost->provider_post_id);
+            }
+
+            DB::transaction(function () use ($socialPost, $sent) {
+                $socialPost->update(['status' => SocialPostStatus::Cancelled]);
+
+                // Only a post that was handed over was charged.
+                if ($sent) {
+                    Credits::returnSend(
+                        $socialPost,
+                        $socialPost->targets()->where('status', SocialPostTargetStatus::Pending)->get(),
+                        'Cancelled before it went out',
+                    );
+                }
+            });
 
             return response()->json(null, 204);
-        }
-
-        if ($socialPost->status === SocialPostStatus::Published) {
-            return $this->unpublish($socialPost, $providers);
-        }
-
-        if ($socialPost->status !== SocialPostStatus::Scheduled) {
-            return response()->json([
-                'message' => 'Only scheduled posts can be cancelled.',
-            ], 422);
-        }
-
-        $sent = $socialPost->provider_post_id !== null;
-        if ($sent) {
-            $providers->for($socialPost)->deletePost($socialPost->provider_post_id);
-        }
-
-        DB::transaction(function () use ($socialPost, $sent) {
-            $socialPost->update(['status' => SocialPostStatus::Cancelled]);
-
-            // Only a post that was handed over was charged.
-            if ($sent) {
-                Credits::returnSend(
-                    $socialPost,
-                    $socialPost->targets()->where('status', SocialPostTargetStatus::Pending)->get(),
-                    'Cancelled before it went out',
-                );
-            }
         });
-
-        return response()->json(null, 204);
     }
 
     /**
@@ -1392,7 +1469,7 @@ class SocialPostController extends Controller
     {
         $config = array_filter(
             (isset($captions[$ulid]) ? ['caption' => $captions[$ulid]] : []) + ($options[$ulid] ?? []),
-            fn ($v) => $v !== null && $v !== '',
+            fn ($v) => $v !== null && $v !== '' && $v !== [],
         );
 
         return $config === [] ? null : $config;

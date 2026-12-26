@@ -18,6 +18,7 @@ use App\Support\Media\MediaVariants;
  *  - YouTube: exactly one video, nothing else.
  *  - Pinterest: an image or a video (not both), a board, one Pinterest
  *    account per post (the board is set per network), title ≤ 100.
+ *  - Instagram: tags, co-authors and place are per post, not per account.
  *  - Threads: ≤ 500 characters.
  * Media kind is read from the file extension; an unknown one is not refused.
  */
@@ -37,9 +38,9 @@ final class PublishPreflight
      *
      * @throws PublishPreflightFailed
      */
-    public static function check(iterable $accounts, string $caption, array $captions, ?array $media, array $options = []): void
+    public static function check(iterable $accounts, string $caption, array $captions, ?array $media, array $options = [], bool $story = false): void
     {
-        $problems = self::problems($accounts, $caption, $captions, $media, $options);
+        $problems = self::problems($accounts, $caption, $captions, $media, $options, $story);
 
         if ($problems !== []) {
             throw new PublishPreflightFailed($problems);
@@ -53,7 +54,7 @@ final class PublishPreflight
      * @param  array<string, array<string, mixed>>  $options
      * @return list<array{account_id: string, platform: string, code: string, reason: string}>
      */
-    public static function problems(iterable $accounts, string $caption, array $captions, ?array $media, array $options = []): array
+    public static function problems(iterable $accounts, string $caption, array $captions, ?array $media, array $options = [], bool $story = false): array
     {
         $kinds = array_map(fn ($m) => self::kind((string) ($m['url'] ?? '')), $media ?? []);
         $videos = count(array_filter($kinds, fn ($k) => $k === 'video'));
@@ -62,6 +63,7 @@ final class PublishPreflight
 
         $problems = [];
         $pinterestSeen = 0;
+        $instagram = null;
 
         foreach ($accounts as $account) {
             $platform = $account->platform->value;
@@ -101,6 +103,15 @@ final class PublishPreflight
                 }
                 if ($pinterestSeen > 1) {
                     $add('missing_board', 'Only one Pinterest account per post — each needs its own board. Send the others in a separate post.');
+                }
+            }
+
+            if ($platform === 'instagram') {
+                // What each would send: the relay takes one set for the whole post.
+                $extras = InstagramExtras::comparable($own, $media ?? [], $story);
+                $instagram ??= $extras;
+                if ($extras !== $instagram) {
+                    $add('media_spec', 'Instagram accounts in one post share the same tags, co-authors and location. Make them the same, or send this account in a separate post.');
                 }
             }
 
