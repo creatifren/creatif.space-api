@@ -252,7 +252,7 @@ class PublicApprovalController extends Controller
 
         if ($validated['decision'] === 'approve') {
             // Two approvers: the first yes is kept, the post waits for the other one.
-            $first = TwoYes::take($socialPost, $approver, $name);
+            $first = TwoYes::take($socialPost, $link, $approver, $name);
             if ($first !== null) {
                 $note = trim((string) ($validated['note'] ?? ''));
                 if ($note !== '') {
@@ -401,7 +401,7 @@ class PublicApprovalController extends Controller
             return response()->json(['message' => 'These posts have already been decided.'], 422);
         }
 
-        $need = SocialPostRelay::need($link->user, $eligible);
+        $need = SocialPostRelay::need($link->user, $eligible->reject(fn (SocialPost $p) => TwoYes::firstOfTwo($p, $link, $approver))->values());
         $balance = Credits::balance($link->user);
         if ($balance < $need) {
             $link->user->notify(new SocialPostDecided(
@@ -421,7 +421,7 @@ class PublicApprovalController extends Controller
         $started = microtime(true);
         foreach ($eligible as $post) {
             $defer = microtime(true) - $started >= self::$syncBudget;
-            if ($post->scheduled_at !== null && TwoYes::take($post, $approver, $shown) !== null) {
+            if ($post->scheduled_at !== null && TwoYes::take($post, $link, $approver, $shown) !== null) {
                 ApproverGate::record($request, $link, $post, SocialApprovalDecision::APPROVED, $approver, $shown);
                 $results[] = ['id' => $post->ulid, 'approved' => true, 'message' => null];
 

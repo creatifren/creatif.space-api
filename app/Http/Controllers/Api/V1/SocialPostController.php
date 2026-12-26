@@ -21,9 +21,9 @@ use App\Models\SocialPost;
 use App\Models\SocialPostComment;
 use App\Models\User;
 use App\Support\ClientBadges;
+use App\Support\Credits;
 use App\Support\Insight\InsightCollector;
 use App\Support\Insight\PostMetrics;
-use App\Support\Credits;
 use App\Support\Media\MediaLinks;
 use App\Support\Media\PostMediaVariants;
 use App\Support\PlanQuota;
@@ -126,17 +126,17 @@ class SocialPostController extends Controller
         $posts = (clone $base)
                 // One definition with the badge and meta.counts (PostDelivery):
                 // "failed" also holds partly failed posts.
-                ->when($validated['status'] ?? null, fn ($q, $status) => PostDelivery::filter($q, $status))
-                ->when($validated['limit'] ?? null, fn ($q, $limit) => $q->limit((int) $limit))
+            ->when($validated['status'] ?? null, fn ($q, $status) => PostDelivery::filter($q, $status))
+            ->when($validated['limit'] ?? null, fn ($q, $limit) => $q->limit((int) $limit))
                 // OFFSET is only valid SQL after a LIMIT.
-                ->when(isset($validated['limit']) ? ($validated['offset'] ?? null) : null, fn ($q, $offset) => $q->offset((int) $offset))
+            ->when(isset($validated['limit']) ? ($validated['offset'] ?? null) : null, fn ($q, $offset) => $q->offset((int) $offset))
                 // Threads ride along: the Feed shows every post's conversation
                 // at once, so one request beats one per card.
-                ->with(['targets.account', 'comments.replies', 'user:id,name'])
-                ->latest()
+            ->with(['targets.account', 'comments.replies', 'user:id,name'])
+            ->latest()
                 // A stable order for paging: same-second posts by id.
-                ->orderByDesc('id')
-                ->get();
+            ->orderByDesc('id')
+            ->get();
         // The small copies of every post's media in one files query.
         PostMediaVariants::prime($request, $posts);
         MediaLinks::prime($posts);
@@ -738,6 +738,9 @@ class SocialPostController extends Controller
                         'fail_reason' => null,
                         'failure_notified_at' => null,
                         'scheduled_at' => UtcDateTime::bind($scheduledAt),
+                        // Another time: every yes is asked again.
+                        'first_yes' => null,
+                        'told' => null,
                     ]);
                 if ($changed !== 1) {
                     return false;

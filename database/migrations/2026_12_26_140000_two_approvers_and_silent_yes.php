@@ -24,6 +24,8 @@ return new class extends Migration
         });
         Schema::table('social_posts', function (Blueprint $table) {
             $table->json('first_yes')->nullable();
+            // What the client was told about this post, when silence may count (App\Support\SilentYes).
+            $table->json('told')->nullable();
         });
     }
 
@@ -34,6 +36,6 @@ return new class extends Migration
             $table->dropIndex(['second_approver_email']);
             $table->dropColumn(['second_approver_email', 'silent_yes_at', 'silent_yes_by']);
         });
-        Schema::table('social_posts', fn (Blueprint $table) => $table->dropColumn('first_yes'));
+        Schema::table('social_posts', fn (Blueprint $table) => $table->dropColumn(['first_yes', 'told']));
     }
 };

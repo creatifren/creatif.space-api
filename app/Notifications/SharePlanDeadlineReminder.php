@@ -4,6 +4,7 @@ namespace App\Notifications;
 
 use App\Models\SocialApprovalLink;
 use App\Models\SocialPost;
+use App\Support\SilentYes;
 use Carbon\CarbonImmutable;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
@@ -31,13 +32,13 @@ class SharePlanDeadlineReminder extends Notification
         $mail = (new MailMessage)->subject(($n === 1 ? '1 post needs' : "{$n} posts need")." your answer by {$by}");
         if ($n === 1 && $first !== null && $first->scheduled_at !== null) {
             $caption = str($first->caption)->squish()->limit(60)->toString();
-            $mail->line("“{$caption}” goes out on ".SharePlanMail::when($this->link, $first->scheduled_at).' if you approve it.');
+            $mail->line("“{$caption}” goes out on ".SharePlanMail::when($this->link, $first->scheduled_at).(SilentYes::agreed($this->link) ? '.' : ' if you approve it.'));
         } else {
             $mail->line("{$n} posts on ".SharePlanMail::planName($this->link).'’s plan are still waiting for your answer.');
         }
 
         return ApprovalMailFooter::on($mail
-            ->line("Not approved by {$by}, ".($n === 1 ? 'it stays' : 'they stay').' on hold and '.SharePlanMail::first($this->link).' gets a ping.')
+            ->line(SilentYes::agreed($this->link) ? SilentYes::mailLine($this->link) : "Not approved by {$by}, ".($n === 1 ? 'it stays' : 'they stay').' on hold and '.SharePlanMail::first($this->link).' gets a ping.')
             ->action($n === 1 ? 'Review the post' : 'Review the posts', SharePlanMail::url($this->link))
             ->line('One reminder, about a day before the deadline.'));
     }

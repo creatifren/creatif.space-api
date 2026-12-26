@@ -484,6 +484,9 @@ class SocialApprovalController extends Controller
             if (isset($fields['approver_email'])) {
                 // Re-addressed by the owner: no longer a first-use binding.
                 $fields['approver_bound_at'] = null;
+                if ($fields['approver_email'] !== $link->approver_email) {
+                    $link->forceFill(['silent_yes_at' => null, 'silent_yes_by' => null]);
+                }
             }
             if (array_key_exists('expires_in_hours', $validated)) {
                 $hours = $validated['expires_in_hours'];

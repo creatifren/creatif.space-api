@@ -16,10 +16,13 @@ use Carbon\CarbonImmutable;
  * new approver, or a second one, ends it.
  *
  * Then a post still unanswered at its deadline is approved instead of failing,
- * but only when the approver had a fair chance: it was a normal deadline (not
- * short notice), they had agreed at least ApprovalDeadline::GRACE_HOURS before
- * it, and an email about it went out. A post they asked to change never goes
- * out by itself.
+ * but only exactly what the approver was told: every email about a post keeps
+ * on it (`told`) which version it was, for which plan, and until when they
+ * could answer. An edit, a move, an answer given or taken back, another plan or
+ * a new answer time makes that record not match, and the post stops as usual
+ * until they are told again. Never at short notice, never with less than
+ * ApprovalDeadline::GRACE_HOURS between the email and the deadline, and never
+ * when more than one client approves on the post's accounts.
  */
 final class SilentYes
 {
@@ -41,33 +44,76 @@ final class SilentYes
         return isset($link->getAttributes()['silent_yes_at']) && $link->silent_yes_by === $link->approver_email && self::offered($link);
     }
 
-    /** @return array{offered: bool, agreed: bool, agreed_at: string|null} */
+    /** @return array{offered: bool, agreed: bool, agreed_at: string|null, answer_hours: int} */
     public static function toArray(SocialApprovalLink $link): array
     {
         $agreed = self::agreed($link);
 
-        return ['offered' => self::offered($link), 'agreed' => $agreed, 'agreed_at' => $agreed ? $link->silent_yes_at?->toIso8601String() : null];
+        return ['offered' => self::offered($link), 'agreed' => $agreed, 'agreed_at' => $agreed ? $link->silent_yes_at?->toIso8601String() : null, 'answer_hours' => $link->answerHours()];
     }
 
     /**
-     * May this post, unanswered at its deadline, go out? Its client's plan
-     * when it may, null when it stops as usual.
+     * An email about these posts went to the approver: keep what it was about.
+     *
+     * @param  iterable<SocialPost>  $posts
+     * @param  callable(SocialPost): CarbonImmutable  $deadline
      */
-    public static function covers(SocialPost $post, CarbonImmutable $deadline, ?CarbonImmutable $asked): ?SocialApprovalLink
+    public static function tell(SocialApprovalLink $link, iterable $posts, callable $deadline): void
     {
-        if ($post->scheduled_at === null || $deadline->gte($post->scheduled_at) || ! $post->scheduled_at->isFuture()
-            || ! in_array($post->approval, [SocialPostApproval::Awaiting, SocialPostApproval::Client], true)) {
-            return null;
+        if (! self::agreed($link)) {
+            return;
         }
-        $label = SharePlan::askingLabel($post);
-        $link = $label === null ? null : SharePlan::existing($label);
-        if ($link === null || ! self::agreed($link) || ! SharePlan::mayAnswer($link, $post) || ! PlanScope::decidability($link, $post)['decidable']) {
-            return null;
+        foreach ($posts as $post) {
+            $fresh = SocialPost::query()->with('targets:id,social_post_id,social_account_id,configuration')->find($post->id);
+            if ($fresh !== null) {
+                SocialPost::query()->whereKey($fresh->id)->update(['told' => json_encode([
+                    'link' => $link->id,
+                    'at' => CarbonImmutable::now()->toIso8601String(),
+                    'by' => $deadline($post)->toIso8601String(),
+                    'version' => self::version($fresh),
+                ])]);
+            }
         }
-        $told = $link->last_reminded_at === null ? null : CarbonImmutable::instance($link->last_reminded_at);
-        $early = CarbonImmutable::instance($link->silent_yes_at)->lte($deadline->subHours(ApprovalDeadline::GRACE_HOURS));
+    }
 
-        return $early && $told !== null && ($asked === null || $told->gte($asked)) ? $link : null;
+    /** What the client would see: any change makes it another one. */
+    private static function version(SocialPost $post): string
+    {
+        return sha1((string) json_encode([
+            $post->caption, $post->media, $post->type, $post->first_comment, $post->scheduled_at?->getTimestamp(),
+            $post->targets->sortBy('social_account_id')->map(fn ($t) => [$t->social_account_id, $t->configuration])->values()->all(),
+        ]));
+    }
+
+    /** May this unanswered post go out? Its client's plan when it may, null when it stops as usual. */
+    public static function covers(SocialPost $post): ?SocialApprovalLink
+    {
+        $fresh = SocialPost::query()->with('targets:id,social_post_id,social_account_id,configuration')->find($post->id);
+        $told = $fresh?->told;
+        if ($fresh === null || $told === null || $fresh->scheduled_at === null || ! $fresh->scheduled_at->isFuture()
+            || ! in_array($fresh->approval, [SocialPostApproval::Awaiting, SocialPostApproval::Client], true)) {
+            return null;
+        }
+        $label = SharePlan::onlyAskingLabel($fresh);
+        $link = $label === null ? null : SharePlan::existing($label);
+        if ($link === null || $link->id !== (int) $told['link'] || ! self::agreed($link) || $told['version'] !== self::version($fresh)
+            || ! SharePlan::mayAnswer($link, $fresh) || ! PlanScope::decidability($link, $fresh)['decidable']) {
+            return null;
+        }
+        [$at, $by] = [CarbonImmutable::parse($told['at']), CarbonImmutable::parse($told['by'])];
+
+        return $by->isPast()
+            && $by->lt($fresh->scheduled_at)
+            && $at->lte($by->subHours(ApprovalDeadline::GRACE_HOURS))
+            && $at->gte(CarbonImmutable::instance($link->silent_yes_at)) ? $link : null;
+    }
+
+    /** The line in each email, in place of "it does not go out". */
+    public static function mailLine(SocialApprovalLink $link): string
+    {
+        $hours = $link->answerHours();
+
+        return 'You agreed that no answer means yes: a post you don’t answer '.$hours.' '.($hours === 1 ? 'hour' : 'hours').' before its time goes out. You can stop this on the plan.';
     }
 
     /** Approve it. False when somebody answered in the meantime; throws what the relay throws. */

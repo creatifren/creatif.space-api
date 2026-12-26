@@ -106,6 +106,12 @@ class ClientLabelController extends Controller
         if (array_key_exists('posting_days', $validated)) {
             $fields['posting_days'] = PostingDays::clean($validated['posting_days']);
         }
+        // One approver is the first: a second alone would leave the plan open to whoever decides first.
+        $first = array_key_exists('approver_email', $fields) ? $fields['approver_email'] : $clientLabel->approver_email;
+        $second = array_key_exists('second_approver_email', $fields) ? $fields['second_approver_email'] : $clientLabel->second_approver_email;
+        if ($first === null && $second !== null) {
+            return response()->json(['message' => 'Add the first approver too, or remove the second one.', 'errors' => ['approver_email' => ['Add the first approver too, or remove the second one.']]], 422);
+        }
         $approverBefore = $clientLabel->approver_email;
         $clientLabel->update($fields);
         $approverChanged = $clientLabel->wasChanged('approver_email');

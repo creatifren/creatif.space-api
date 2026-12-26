@@ -108,6 +108,7 @@ class SocialPost extends Model implements WorkspaceOwned
             'auto_dm' => 'array',
             // Two approvers: {email, name, at} of the one who said yes already (App\Support\TwoYes).
             'first_yes' => 'array',
+            'told' => 'array',
             // A draft's idea, asked about before it is designed (App\Support\Ideas).
             'idea' => 'array',
         ];
@@ -156,9 +157,11 @@ class SocialPost extends Model implements WorkspaceOwned
         });
         static::updating(function (self $post): void {
             $post->approvalUpdate = true;
-            // A yes was for the post as it was.
+            // A yes, and what a client was told, were for the post as it was. In the
+            // database, not on this copy: it may have been loaded before the yes.
             if ($post->isDirty(['caption', 'media', 'type', 'scheduled_at', 'first_comment', 'approval'])) {
-                $post->setAttribute('first_yes', null);
+                self::query()->whereKey($post->getKey())->update(['first_yes' => null, 'told' => null]);
+                $post->setAttribute('first_yes', null)->setAttribute('told', null)->syncOriginalAttributes(['first_yes', 'told']);
             }
             $post->approvalChanging = $post->isDirty('approval');
             $raw = $post->getRawOriginal('approval');

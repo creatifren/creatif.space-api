@@ -133,6 +133,14 @@ final class SharePlan
         return self::askingOn($accountIds)->first();
     }
 
+    /** The client who approves this post, when it is the only one on its accounts who approves. */
+    public static function onlyAskingLabel(SocialPost $post): ?ClientLabel
+    {
+        $asking = self::askingOn($post->targets()->pluck('social_account_id')->all());
+
+        return $asking->count() === 1 ? $asking->first() : null;
+    }
+
     /**
      * Every client who approves first on any of these accounts, by name.
      *
@@ -346,7 +354,7 @@ final class SharePlan
             'approver_email' => $email,
             'second_approver_email' => $second,
             // "No answer means yes" was agreed with one person, on the owner's offer.
-            ...($email !== null && $email === ($link->getAttributes()['silent_yes_by'] ?? null) && $second === null && $isLabel && ($target->getAttributes()['silent_yes'] ?? false) ? [] : ['silent_yes_at' => null, 'silent_yes_by' => null]),
+            ...($email !== null && $email === ($link->getAttributes()['silent_yes_by'] ?? null) && $second === null && $isLabel && ($target->getAttributes()['silent_yes'] ?? false) && ($target->getAttributes()['share_ask'] ?? true) ? [] : ['silent_yes_at' => null, 'silent_yes_by' => null]),
             'client_name' => $isLabel ? $target->name : $link->client_name,
         ])->save();
     }

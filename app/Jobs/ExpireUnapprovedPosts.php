@@ -72,17 +72,21 @@ class ExpireUnapprovedPosts implements ShouldQueue
                 continue;
             }
 
-            // Agreed with this client: no answer means yes.
-            $reason = self::REASON;
-            $silent = SilentYes::covers($post, $deadline, $asked[$post->id] ?? null);
+            // Agreed with this client: no answer means yes. A send that fails is
+            // tried again, about every half hour, until an hour before its time.
+            $silent = SilentYes::covers($post);
             if ($silent !== null) {
                 try {
-                    SilentYes::approve($post, $silent, $relay);
+                    if (Cache::add("silent-yes:{$post->id}:{$post->scheduled_at->getTimestamp()}", 1, now()->addMinutes(28))) {
+                        SilentYes::approve($post, $silent, $relay);
+                    }
 
                     continue;
                 } catch (Throwable $e) {
                     Log::warning('approval.silent_yes_failed', ['post' => $post->id, 'error' => $e->getMessage()]);
-                    $reason = 'Nobody answered, which means yes here, but the post could not be sent: '.mb_substr($e->getMessage(), 0, 300);
+                    if ($post->scheduled_at->isAfter(now()->addHour())) {
+                        continue;
+                    }
                 }
             }
 
@@ -92,7 +96,7 @@ class ExpireUnapprovedPosts implements ShouldQueue
                 ->where('status', SocialPostStatus::Scheduled->value)
                 ->whereIn('approval', $held)
                 ->whereNull('provider_post_id')
-                ->update(['status' => SocialPostStatus::Failed->value, 'fail_reason' => $reason]));
+                ->update(['status' => SocialPostStatus::Failed->value, 'fail_reason' => self::REASON]));
             if ($changed !== 1) {
                 continue;
             }

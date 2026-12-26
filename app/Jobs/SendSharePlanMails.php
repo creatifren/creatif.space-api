@@ -15,6 +15,7 @@ use App\Notifications\SharePlanInvite;
 use App\Support\ApprovalDeadline;
 use App\Support\PlanScope;
 use App\Support\SharePlan;
+use App\Support\SilentYes;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -135,6 +136,7 @@ class SendSharePlanMails implements ShouldQueue
                 ->update(['reminded_at' => $now, 'last_reminded_at' => $now]);
             if ($claimed === 1) {
                 $tell(fn () => new SharePlanInvite($link, $waiting->count(), $soonest($waiting)));
+                SilentYes::tell($link, $waiting, $deadline);
             }
 
             return;
@@ -160,6 +162,7 @@ class SendSharePlanMails implements ShouldQueue
             if ($claimed === 1) {
                 Cache::increment(self::capKey($link, $now));
                 $tell(fn () => new SharePlanDigest($link, $new->count()));
+                SilentYes::tell($link, $new, $deadline);
             }
         }
 
@@ -194,6 +197,7 @@ class SendSharePlanMails implements ShouldQueue
 
                 return $theirs->isEmpty() ? null : new SharePlanDeadlineReminder($link, $theirs->all(), $soonest($theirs));
             });
+            SilentYes::tell($link, $due, $deadline);
         }
     }
 

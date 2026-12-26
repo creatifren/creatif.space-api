@@ -7,10 +7,14 @@ use App\Models\SocialAccount;
 use App\Models\SocialApprovalDecision;
 use App\Models\SocialPost;
 use App\Models\User;
+use App\Notifications\SharePlanDeadlineReminder;
+use App\Notifications\SharePlanDigest;
 use App\Notifications\SharePlanInvite;
+use App\Support\AccountDeletion;
 use App\Support\Credits;
 use App\Support\SharePlan;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Notifications\AnonymousNotifiable;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
@@ -96,6 +100,33 @@ describe('two approvers', function () {
         'taken back' => [fn (SocialPost $p) => says(test()->dewi, $p, [], 'retract')->assertOk()->assertJsonPath('data.first_yes', null)],
     ]);
 
+    it('holds on this client’s own plan, whatever other client is on the account', function () {
+        $other = $this->owner->clientLabels()->create(['name' => 'Aaa', 'color' => '#C4A27A', 'approver_email' => 'aaa@kopi.test']);
+        $other->accounts()->sync([$this->account->id]);
+        says($this->dewi, $post = duaPost())->assertOk();
+        expect($post->fresh()->approval->value)->toBe('client');
+    });
+
+    it('asks both again after a new time, and forgets nothing written meanwhile', function () {
+        $post = duaPost();
+        $stale = $post->fresh();
+        says($this->dewi, $post)->assertOk();
+        $stale->update(['caption' => 'Edited in a tab opened before the yes']);
+        expect($post->fresh()->first_yes)->toBeNull();
+
+        says($this->dewi, $post)->assertOk();
+        $this->travelTo(CarbonImmutable::parse('2026-11-15 10:01', 'Asia/Jakarta'));
+        (new ExpireUnapprovedPosts)->handle();
+        asWho($this->owner)->patchJson("/api/v1/social-posts/{$post->ulid}", ['scheduled_at' => '2026-11-20T03:00:00Z'])->assertOk();
+        says($this->budi, $post)->assertOk();
+        expect($post->fresh()->approval->value)->toBe('client');
+    });
+
+    it('never has a second approver without a first', function () {
+        asWho($this->owner)->patchJson('/api/v1/client-labels/'.$this->label->ulid, ['approver_email' => null])->assertStatus(422);
+        setLabel(['approver_email' => null, 'second_approver_email' => null]);
+    });
+
     it('counts Approve all as each one’s own yes', function () {
         $posts = [duaPost(), duaPost('2026-11-17 10:00')];
         $all = fn (User $who) => asWho($who)->postJson("/api/v1/a/{$this->link->token}/approve-all", ['post_ids' => array_map(fn ($p) => $p->ulid, $posts)])->assertOk();
@@ -130,6 +161,7 @@ describe('two approvers', function () {
 
     it('needs one yes again once the second is removed', function () {
         $post = duaPost();
+        says($this->dewi, $post)->assertOk()->assertJsonPath('data.approval', 'client');
         setLabel(['second_approver_email' => null]);
         says($this->budi, $post)->assertStatus(403);
         says($this->dewi, $post)->assertOk()->assertJsonPath('data.approval', 'approved');
@@ -153,7 +185,7 @@ describe('no answer means yes', function () {
     it('is off until the owner offers it and the client agrees', function () {
         ($this->agree)($this->dewi)->assertStatus(422);
         setLabel(['silent_yes' => true]);
-        asWho($this->dewi)->getJson("/api/v1/a/{$this->link->token}")->assertJsonPath('data.silent_yes', ['offered' => true, 'agreed' => false, 'agreed_at' => null]);
+        asWho($this->dewi)->getJson("/api/v1/a/{$this->link->token}")->assertJsonPath('data.silent_yes', ['offered' => true, 'agreed' => false, 'agreed_at' => null, 'answer_hours' => 24]);
         ($this->agree)($this->budi)->assertStatus(403);
         ($this->agree)($this->owner)->assertStatus(403);
         expect(($this->late)()->status->value)->toBe('failed');
@@ -166,6 +198,56 @@ describe('no answer means yes', function () {
         expect($post->approval->value)->toBe('approved')->and($post->approval_by)->toBe('Dewi (no answer)');
         $d = SocialApprovalDecision::query()->sole();
         expect($d->source)->toBe('silent')->and($d->comment)->toContain('Dewi agreed on 12 Nov 2026');
+    });
+
+    it('counts only for what they were told', function (Closure $after) {
+        setLabel(['silent_yes' => true]);
+        ($this->agree)($this->dewi)->assertOk();
+        $post = duaPost();
+        $this->travel(20)->minutes();
+        (new SendSharePlanMails)->handle();
+        expect($post->fresh()->told)->not->toBeNull();
+        $after->call($this, $post);
+        $this->travelTo(CarbonImmutable::parse('2026-11-15 10:01', 'Asia/Jakarta'));
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->fresh()->approval?->value)->not->toBe('approved');
+        Http::assertNothingSent();
+    })->with([
+        'edited after the email' => [fn (SocialPost $p) => $p->fresh()->update(['caption' => 'Unseen words'])],
+        'words on one network' => [fn (SocialPost $p) => $p->targets()->first()->update(['configuration' => ['caption' => 'Unseen']])],
+        'answer time raised' => [function () {
+            asWho(test()->owner)->patchJson('/api/v1/client-labels/'.test()->label->ulid.'/share', ['answer_hours' => 72])->assertOk();
+            test()->travelTo(CarbonImmutable::parse('2026-11-13 10:05', 'Asia/Jakarta'));
+            (new ExpireUnapprovedPosts)->handle();
+        }],
+        'their account is gone' => [fn () => AccountDeletion::purge(test()->dewi->fresh())],
+    ]);
+
+    it('says in the emails what they agreed to', function () {
+        setLabel(['silent_yes' => true]);
+        $post = duaPost();
+        $text = fn () => collect([new SharePlanInvite($this->link->fresh(), 1, now()->addDay()), new SharePlanDigest($this->link->fresh(), 1), new SharePlanDeadlineReminder($this->link->fresh(), [$post], now()->addDay())])
+            ->map(fn ($n) => (string) $n->toMail($this->dewi)->render())->implode(' ');
+        expect($text())->toContain('go out')->not->toContain('no answer means yes');
+        ($this->agree)($this->dewi)->assertOk();
+        expect(substr_count($text(), 'no answer means yes'))->toBeGreaterThanOrEqual(3)
+            ->and($text())->not->toContain('doesn’t go out')->not->toContain('on hold');
+    });
+
+    it('tries again when the network refuses, and only then stops', function () {
+        setLabel(['silent_yes' => true]);
+        ($this->agree)($this->dewi)->assertOk();
+        $post = duaPost();
+        $this->travel(20)->minutes();
+        (new SendSharePlanMails)->handle();
+        Http::swap(new Factory);
+        Http::fake(fn () => Http::response(['message' => 'busy'], 503));
+        $this->travelTo(CarbonImmutable::parse('2026-11-15 10:01', 'Asia/Jakarta'));
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->fresh()->status->value)->toBe('scheduled');
+        $this->travelTo(CarbonImmutable::parse('2026-11-16 09:30', 'Asia/Jakarta'));
+        (new ExpireUnapprovedPosts)->handle();
+        expect($post->fresh()->status->value)->toBe('failed')->and($post->fresh()->fail_reason)->toBe(ExpireUnapprovedPosts::REASON);
     });
 
     it('stops as usual when it should not count', function (Closure $do) {
@@ -183,7 +265,16 @@ describe('no answer means yes', function () {
         }],
         'somebody else approves now' => [fn () => setLabel(['approver_email' => 'budi@kopi.test'])],
         'two people approve now' => [fn () => setLabel(['second_approver_email' => 'budi@kopi.test'])],
-        'agreed only just now' => [fn () => test()->link->forceFill(['silent_yes_at' => '2026-11-15 09:00:00'])->save()],
+        'agreed after the email' => [fn () => test()->link->forceFill(['silent_yes_at' => '2026-11-15 09:00:00'])->save()],
+        'approval switched off and on' => [function () {
+            foreach ([false, true] as $ask) {
+                asWho(test()->owner)->patchJson('/api/v1/client-labels/'.test()->label->ulid.'/share', ['ask_for_approval' => $ask])->assertOk();
+            }
+        }],
+        'another client approves on the account too' => [function () {
+            $other = test()->owner->clientLabels()->create(['name' => 'Aaa', 'color' => '#C4A27A', 'approver_email' => 'aaa@kopi.test']);
+            $other->accounts()->sync([test()->account->id]);
+        }],
     ]);
 
     it('never sends a post they asked to change, one at short notice, or one they were not told about', function (Closure $post) {
