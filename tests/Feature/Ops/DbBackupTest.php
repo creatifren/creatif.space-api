@@ -2,7 +2,9 @@
 
 use App\Notifications\OpsBackupFailed;
 use App\Support\DbBackupStatus;
+use Illuminate\Database\Events\MigrationsStarted;
 use Illuminate\Process\PendingProcess;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Process;
@@ -36,7 +38,7 @@ function dbbRun(array $options = []): int
     $default = config('database.default');
     config(['database.connections.dbb' => ['driver' => 'mysql', 'host' => '127.0.0.1', 'port' => 3306, 'database' => 'cs', 'username' => 'cs', 'password' => 'p"w\\d'], 'database.default' => 'dbb']);
     try {
-        return Illuminate\Support\Facades\Artisan::call('db:backup', $options);
+        return Artisan::call('db:backup', $options);
     } finally {
         config(['database.default' => $default]);
     }
@@ -145,4 +147,46 @@ it('does nothing on another kind of database', function () {
     $this->artisan('db:backup')->assertSuccessful();
     config(['database.default' => $default]);
     Process::assertNothingRan();
+});
+
+/** What `migrate` does first, with the app in this environment. */
+function dbbMigrationsStart(string $environment, array $options = []): void
+{
+    $app = app();
+    $before = $app['env'];
+    $default = config('database.default');
+    config(['database.connections.dbb' => ['driver' => 'mysql', 'host' => '127.0.0.1', 'port' => 3306, 'database' => 'cs', 'username' => 'cs', 'password' => 'x'], 'database.default' => 'dbb']);
+    $app['env'] = $environment;
+    try {
+        event(new MigrationsStarted('up', $options));
+    } finally {
+        $app['env'] = $before;
+        config(['database.default' => $default]);
+    }
+}
+
+it('copies the database before migrations run in production, however fresh the last copy is', function () {
+    dbbDump("-- Dump completed\n");
+    dbbRun();
+    $this->travel(1)->minutes();
+
+    dbbMigrationsStart('production');
+
+    expect(Storage::disk('backups')->allFiles())->toHaveCount(2);
+});
+
+it('stops the migration when the copy fails', function () {
+    dbbDump('', 2, 'Access denied');
+
+    expect(fn () => dbbMigrationsStart('production'))->toThrow(RuntimeException::class, 'no migration ran');
+});
+
+it('makes no copy outside production or for a dry run', function () {
+    dbbDump("-- Dump completed\n");
+
+    dbbMigrationsStart('testing');
+    dbbMigrationsStart('staging');
+    dbbMigrationsStart('production', ['pretend' => true]);
+
+    expect(Storage::disk('backups')->allFiles())->toBe([]);
 });

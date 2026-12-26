@@ -33,7 +33,7 @@ Per site: `live` · `deploying` · `held` · `paused` · `failed` · `error`, wi
 | Want | Do |
 |---|---|
 | Ship | merge to `main` (after `./scripts/check.sh`) |
-| Ship a DB migration | Rizal says yes → the merge commit message carries `[migrate-ok]`. Without it the head is **held** (later heads too, until one carries the tag) |
+| Ship a DB migration | Rizal says yes → the merge commit message carries `[migrate-ok]`. Without it the head is **held** (later heads too, until one carries the tag). `migrate` copies the database off the server first (`db:backup`); no copy = no migration, the deploy fails |
 | Hold one repo | commit a `.deploy-hold` file on `main`; delete it to resume |
 | Roll back | `git revert` the bad commit on `main` → the timer deploys the revert |
 | A failed head | not retried; the next commit on `main` deploys. Force a retry: `rm /var/lib/cs-deploy/<site>.failed` |

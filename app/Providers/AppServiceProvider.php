@@ -8,6 +8,7 @@ use App\Models\User;
 use App\OAuth\OAuthRateLimits;
 use App\Services\ErrorTracking;
 use App\Support\ClientBadges;
+use App\Support\CopyBeforeMigrate;
 use App\Support\Insight\InsightCache;
 use App\Support\JobWatch;
 use App\Support\PostSpaces;
@@ -16,6 +17,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Console\Events\ScheduledTaskFinished;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Events\MigrationsStarted;
 use Illuminate\Http\Request;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
@@ -88,6 +90,9 @@ class AppServiceProvider extends ServiceProvider
         Queue::failing(function (JobFailed $event): void {
             ErrorTracking::report($event->exception, ['job' => $event->job->resolveName()]);
         });
+
+        // Production: the database is copied off the server before it changes.
+        Event::listen(fn (MigrationsStarted $event) => $this->app->make(CopyBeforeMigrate::class)->handle($event));
 
         // When each scheduled job last finished well (ops:jobs-watch).
         Event::listen(fn (ScheduledTaskFinished $event) => JobWatch::ran($event->task));
