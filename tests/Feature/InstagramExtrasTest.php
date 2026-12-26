@@ -4,6 +4,7 @@ use App\Models\Plan;
 use App\Models\SocialAccount;
 use App\Models\SocialPost;
 use App\Models\User;
+use App\Support\Credits;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
@@ -18,6 +19,7 @@ beforeEach(function () {
     Notification::fake();
     Http::fake(['api.outstand.test/v1/posts*' => Http::response(['success' => true, 'post' => ['id' => 'op_1', 'publishedAt' => null]])]);
     $this->user = User::factory()->create();
+    Credits::grant($this->user, 30_000, 'Test');
     $this->ig = SocialAccount::factory()->for($this->user)->create(['platform' => 'instagram', 'provider' => 'outstand', 'provider_account_id' => 'out_ig']);
     $this->photos = [['url' => 'https://cdn.example.test/a.jpg?sig=1'], ['url' => 'https://cdn.example.test/b.jpg?sig=1']];
     $this->send = fn (array $options, array $extra = []) => $this->actingAs($this->user)->postJson('/api/v1/social-posts', [
