@@ -2,10 +2,14 @@
 
 use App\Notifications\OpsBackupFailed;
 use App\Support\DbBackupStatus;
+use Illuminate\Console\Command;
 use Illuminate\Process\PendingProcess;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Process;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 
 /* The daily copy of the database off the server (23 Dec 2026). mysqldump is faked: it writes the result file. */
@@ -36,7 +40,7 @@ function dbbRun(array $options = []): int
     $default = config('database.default');
     config(['database.connections.dbb' => ['driver' => 'mysql', 'host' => '127.0.0.1', 'port' => 3306, 'database' => 'cs', 'username' => 'cs', 'password' => 'p"w\\d'], 'database.default' => 'dbb']);
     try {
-        return Illuminate\Support\Facades\Artisan::call('db:backup', $options);
+        return Artisan::call('db:backup', $options);
     } finally {
         config(['database.default' => $default]);
     }
@@ -145,4 +149,74 @@ it('does nothing on another kind of database', function () {
     $this->artisan('db:backup')->assertSuccessful();
     config(['database.default' => $default]);
     Process::assertNothingRan();
+});
+
+/** A real `migrate` with one new migration, the app in this environment. */
+function dbbMigrate(string $environment, array $options = []): int
+{
+    $dir = sys_get_temp_dir().'/cs-mig-'.uniqid();
+    mkdir($dir);
+    file_put_contents($dir.'/2030_01_01_000000_dbb_probe.php', "<?php return new class extends Illuminate\\Database\\Migrations\\Migration { public function up(): void { Illuminate\\Support\\Facades\\Schema::create('dbb_probe', fn (\$t) => \$t->id()); } };");
+    $app = app();
+    $before = $app['env'];
+    $app['env'] = $environment;
+    try {
+        return Artisan::call('migrate', ['--path' => $dir, '--realpath' => true, '--force' => true, ...$options]);
+    } finally {
+        $app['env'] = $before;
+        unlink($dir.'/2030_01_01_000000_dbb_probe.php');
+        rmdir($dir);
+    }
+}
+
+/** db:backup answers this; how often it was asked. */
+function dbbAnswers(int $code): object
+{
+    $asked = (object) ['times' => 0];
+    Artisan::registerCommand(new class($asked, $code) extends Command
+    {
+        protected $signature = 'db:backup {--if-older=0}';
+
+        public function __construct(private object $asked, private int $code)
+        {
+            parent::__construct();
+        }
+
+        public function handle(): int
+        {
+            $this->asked->times++;
+
+            return $this->code;
+        }
+    });
+
+    return $asked;
+}
+
+it('copies the database before a migration in production', function () {
+    $asked = dbbAnswers(0);
+
+    expect(dbbMigrate('production'))->toBe(0)
+        ->and($asked->times)->toBe(1)
+        ->and(Schema::hasTable('dbb_probe'))->toBeTrue();
+});
+
+it('changes nothing in the database when the copy fails', function () {
+    dbbAnswers(1);
+
+    expect(fn () => dbbMigrate('production'))->toThrow(RuntimeException::class, 'no migration ran');
+    expect(Schema::hasTable('dbb_probe'))->toBeFalse();
+});
+
+it('makes no copy outside production, for a dry run, or on an empty database', function () {
+    $asked = dbbAnswers(1);
+
+    dbbMigrate('production', ['--pretend' => true]);
+    DB::table('migrations')->delete();
+    dbbMigrate('production');
+    Schema::drop('dbb_probe');
+    DB::table('migrations')->delete();
+    dbbMigrate('staging');
+
+    expect($asked->times)->toBe(0);
 });
