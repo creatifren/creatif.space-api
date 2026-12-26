@@ -221,8 +221,7 @@ class PublicApprovalController extends Controller
             return $this->current($socialPost);
         }
 
-        if ($socialPost->status !== SocialPostStatus::Scheduled
-            || ! in_array($socialPost->approval, PlanScope::decidableFrom($link), true)) {
+        if (! self::open($socialPost, $link)) {
             return response()->json(['message' => 'This post has already been decided.'], 422);
         }
 
@@ -291,13 +290,11 @@ class PublicApprovalController extends Controller
             }
             ProductEvents::approvalDecision($link, $socialPost, 'approved');
         } else {
-            $taken = SocialPostRelay::whileNotSending($socialPost, fn (): bool => $socialPost->status === SocialPostStatus::Scheduled
-                && in_array($socialPost->approval, PlanScope::decidableFrom($link), true)
-                && $socialPost->update([
-                    'approval' => SocialPostApproval::Revision,
-                    'approval_by' => $name,
-                    'approval_at' => now(),
-                ]));
+            $taken = SocialPostRelay::whileNotSending($socialPost, fn (): bool => self::open($socialPost, $link) && $socialPost->update([
+                'approval' => SocialPostApproval::Revision,
+                'approval_by' => $name,
+                'approval_at' => now(),
+            ]));
             if (! $taken) {
                 return response()->json(['message' => 'This post was approved a moment ago. Reload the page to see where it stands.'], 422);
             }
@@ -341,6 +338,12 @@ class PublicApprovalController extends Controller
 
         return $last !== null && trim((string) $last->body) === trim((string) ($validated['reason'] ?? ''))
             && CommentPoints::samePlaces($last->points, $points);
+    }
+
+    /** Still waiting for an answer on this link? */
+    private static function open(SocialPost $post, SocialApprovalLink $link): bool
+    {
+        return $post->status === SocialPostStatus::Scheduled && in_array($post->approval, PlanScope::decidableFrom($link), true);
     }
 
     private function current(SocialPost $post): JsonResponse
